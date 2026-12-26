@@ -58,6 +58,9 @@ session reports a running total and the script added those up. The tables and fi
 
 `version-1.3.csv` holds 96 runs made after the error fixes in version 1.3, on the six log, search and app tasks those fixes touch.
 They check that the savings survived. They are not a new measure of the whole skill, and all of these tasks had been used before.
+Single tasks vary a lot. On Haiku the change ran from -33% (connected app) to +8.6% (long build log) and +8.0% (search with
+bundled files). On Sonnet it ran from -37% (connected app) to +3.0% (search with bundled files). The JSON answers were graded
+again later with a check that also covers the totals, and all were right.
 
 ## Run it again
 

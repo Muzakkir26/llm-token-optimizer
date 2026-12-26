@@ -106,6 +106,14 @@ class Compress(unittest.TestCase):
                      "This email is confidential and intended solely for the addressee."):
             self.assertEqual(level2("Meet at 5.\n\n" + gone), "Meet at 5.", gone)
 
+    def test_recipient_and_dashes_in_ordinary_text_stay(self):
+        for same in ("The courier found that Bob was not the intended recipient of the parcel.",
+                     "If you are not the intended recipient of the grant, apply again next year.",
+                     "The first part covers the plan.\n--\nThe second part covers the budget and it is a full sentence."):
+            self.assertEqual(level2(same), same)
+        self.assertEqual(level2("We meet Monday.\n\n--\nElena Ortiz\nVP Operations\ne@example.com"),
+                         "We meet Monday.\nElena Ortiz\nVP Operations\ne@example.com")
+
     def test_contact_details_stay(self):
         out = level2("We meet Monday.\n\nThanks,\nElena Ortiz\nVP Operations\n+1 555-0199\nelena@example.com\n")
         self.assertEqual(out, "We meet Monday.\nElena Ortiz\nVP Operations\n+1 555-0199\nelena@example.com")
@@ -121,6 +129,35 @@ class Compress(unittest.TestCase):
                 (".sh", "#!/bin/sh\n# shellcheck disable=SC2086\necho $x", "# note\n")):
             first, rest = keep.split("\n", 1)
             self.assertEqual(self.code(ext, first + "\n" + drop + rest), keep)
+
+    def test_ordinary_comments_are_not_directives(self):
+        for note in ("Export the metrics", "Line 42 computes tax", "Flow control", "Ignored files", "Regional settings", "Coverage report",
+                     "Ignore this long prose note", "eslint complains here", "Dart boards", "Type of thing", "Region names", "go: see below"):
+            self.assertEqual(self.code(".py", "x = 1\n# %s\ny = 2  # %s" % (note, note)), "x = 1\ny = 2", note)
+            self.assertEqual(self.code(".js", "a();\n// %s\nb(); /* %s */" % (note, note)), "a();\nb();", note)
+            self.assertEqual(self.code(".sh", "a\n# %s\nb # %s" % (note, note)), "a\nb", note)
+        for ext, line in ((".go", "//export Run"), (".go", "//line x.go:10"), (".js", "// @flow strict"), (".js", "//#region Setup"),
+                          (".js", "/* @jsx h */"), (".js", "/* eslint no-console: 0 */"), (".js", 'import(/* webpackChunkName: "a" */ "b");'),
+                          (".dart", "// ignore: avoid_print"), (".dart", "// ignore_for_file: x"), (".cs", "#region Setup"),
+                          (".py", "x = 1  # why  # noqa: E501"), (".py", "x = 1  # pragma: no cover"), (".rb", "# rubocop:disable all"),
+                          (".rs", "// SAFETY: checked above"), (".cpp", "// NOLINT(x)"), (".yml", "# yamllint disable-line")):
+            self.assertEqual(self.code(ext, line), line)
+
+    def test_shell_comment_after_a_quote(self):
+        self.assertEqual(self.code(".sh", 'echo "ignore this"  # normal comment'), 'echo "ignore this"')
+        for same in ("echo 'a # b'", 'echo "it\'s # here"', "echo it\\'s '# x'", 'echo "a" b#c', "x=${y# }", 'echo "$x"  # shellcheck disable=SC1'):
+            self.assertEqual(self.code(".sh", same), same)
+
+    def test_lines_inside_a_shell_string_stay(self):
+        same = "code='\n#include <net/if.h>\nint a; # not a comment\n'\necho \"$code\""
+        self.assertEqual(self.code(".sh", "# it's a note\n" + same + " # gone"), same)
+        unclosed = "# note\necho 'a\n# b"
+        self.assertEqual(self.code(".sh", unclosed), unclosed)
+
+    def test_digit_separators(self):
+        self.assertEqual(self.code(".cpp", "int a = 1'000; /* one\n two */ int b = 0xFF'AA; // three"), "int a = 1'000;\n int b = 0xFF'AA;")
+        chars = "auto a = L'x', b = u8'/', c = '\"'; // gone"
+        self.assertEqual(self.code(".cpp", chars), chars[:-8])
 
     def test_rust(self):
         src = "fn f<'a>(x: &'a str) -> &'a str { // one\n    /* two /* three\n */ four */\n    let q = '\"'; let e = '\\''; x // five\n}"
@@ -162,6 +199,14 @@ class Log(unittest.TestCase):
                     self.assertIn(line, out)
                 if level == 3:
                     self.assertNotIn("go z", out)
+
+    def test_client_errors_and_causes_of_fatal_lines_survive(self):
+        steps = ["go %s" % w for w in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+        for line in ("GET /api/0 status=429", '"GET /x HTTP/1.1" 403 12', "HTTP 401"):
+            self.assertIn(line, c.compress("\n".join(steps + [line] + steps), 3, ".log")[0])
+        many = [t for n in range(12) for t in ["error in part %s" % chr(97 + n)] + steps[:9]]
+        cause = ["the disk is full", "closing a", "closing b", "closing c", "FATAL: stopping"]
+        self.assertIn("the disk is full", c.compress("\n".join(many + steps + cause + steps), 3, ".log")[0])
 
     def test_similar_lines_are_counted(self):
         self.assertIn("/item/15 ", c.compress(self.LOG, 1, ".log")[0])
@@ -328,6 +373,30 @@ class Hook(unittest.TestCase):
             self.assertIn("TARGET(", self.send(self.bash(command, line))["updatedToolOutput"]["stdout"], command)
         self.assertIn("to their start if it was not found",
                       self.send(self.bash("rg absent", line))["updatedToolOutput"]["stdout"])
+
+    def test_only_the_first_search_of_a_command_counts(self):
+        line = "a.min.js:1:SECOND" + "x" * 4000 + "FIRST" + "y" * 4000
+        for command in ("rg FIRST a.min.js | grep -e SECOND", "rg FIRST a.min.js && grep -e SECOND b.js", "rg FIRST a.js; grep -e SECOND b",
+                        "rg FIRST a.js || grep -e SECOND b", "rg FIRST a.js\ngrep -e SECOND b", "(cd x && rg FIRST) | head",
+                        "rg 'none|FIRST' a.js 2>&1 | grep -e SECOND", 'rg "none|FIRST" a.js | head -5'):
+            self.assertIn("FIRST", self.send(self.bash(command, line))["updatedToolOutput"]["stdout"], command)
+
+    def test_file_names_with_spaces_stay_on_cut_lines(self):
+        for start in ("my folder/dist/app.min.js:1:", "my folder/app.min.js:", "plain.js:7:", "7:"):
+            out = self.send(self.bash("rg TARGET", start + "x" * 4000 + "TARGET" + "y" * 4000))["updatedToolOutput"]["stdout"]
+            self.assertTrue(out.split("\n")[1].startswith(start + "... x"), out[:200])
+
+    def test_reinstall_keeps_the_backup_when_the_old_path_has_a_space(self):
+        path = os.path.join(self.home, ".claude", "settings.json")
+        os.makedirs(os.path.dirname(path))
+        old = {"type": "command", "command": '"python3" "/x/llm-token-optimizer/my scripts/hook.py"'}
+        with open(path, "w") as fh:
+            json.dump({"hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [old]}]}}, fh)
+        with open(path + ".llm-token-optimizer.bak", "w") as fh:
+            fh.write('{"model": "original"}')
+        self.assertEqual(run("hook.py", "--install", env=self.env).returncode, 0)
+        with open(path + ".llm-token-optimizer.bak") as fh:
+            self.assertEqual(fh.read(), '{"model": "original"}')
 
     def test_empty_name_in_cat(self):
         with open(self.big) as fh:

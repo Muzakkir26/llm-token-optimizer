@@ -232,6 +232,23 @@ TABLE_NOTE = "[llm-token-optimizer: the same JSON data, rewritten as a table to 
 SEARCH = re.compile(r"(?:^|[;&|(]\s*)(git\s+grep|[ef]?grep|rg|ag)\b", re.M)
 
 
+def first_command(text):
+    """The text up to the first unquoted |, ;, && or ) or the end of the line."""
+    quote, i = "", 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "|;)\n" or text.startswith("&&", i):
+            return text[:i]
+        i += 1
+    return text
+
+
 def search_pattern(command):
     """What a grep, rg or ag command looks for, as a regular expression. None if unclear."""
     m = SEARCH.search(command)
@@ -241,7 +258,7 @@ def search_pattern(command):
     long_value = re.compile(r"--(?:(?:after-|before-)?context|max-\w+|glob|iglob|type(?:-\w+)?|include|exclude(?:-dir)?|file|"
                             r"threads|encoding|replace|color|colors|sort|sortr|engine|pre|ignore|ignore-dir|path-to-ignore|"
                             r"binary-files|directories|devices|label|depth|file-search-regex)$")
-    words, found, plain, flags, i = shlex.split(command[m.end():]), [], [], "", 0
+    words, found, plain, flags, i = shlex.split(first_command(command[m.end():])), [], [], "", 0
     while i < len(words):
         word, i = words[i], i + 1
         if word == "--":
@@ -275,6 +292,11 @@ def search_pattern(command):
     return "|".join(terms)
 
 
+# The file name and line number in front of a search result. A name with spaces needs a line number or a
+# folder and an ending, or code such as `var a = {b:` would look like one.
+PLACE = re.compile(r"(?:[^:\n]{1,200}:\d+:|[^:\s]{1,200}:(?:\d+:)?|[^:\n]{0,200}[/\\][^:\n]{0,200}\.\w{1,8}:)?")
+
+
 def cut_long_lines(command, stdout):
     """Shorten search results from minified files, which have thousands of characters on one line."""
     if len(stdout) < 3000 or not SEARCH.search(command):
@@ -293,7 +315,7 @@ def cut_long_lines(command, stdout):
             m = next(filter(None, (p.search(ln) for p in patterns)), None)
             at = max(0, m.start() - 200) if m else 0
             missed += not m
-            where = re.match(r"(?:[^:\s]{1,200}:)?(?:\d+:)?", ln).group(0) if at else ""
+            where = PLACE.match(ln).group(0) if at else ""
             ln, cut = "%s%s%s ... [%d characters in this line]" % (where, "... " if at else "", ln[at:at + 600], len(ln)), cut + 1
         out.append(ln)
     where = "around the first match" + (", or to their start if it was not found" if missed else "")
@@ -442,8 +464,8 @@ def settings(project, install):
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
             sys.exit("hook: %s has an unexpected shape. Nothing was changed." % path)
     before = json.dumps(data)
-    installed = bool(re.search(r"(?:llm-token-optimizer|token-saver)[^\s]*hook\.py", before))
     hooks = data.setdefault("hooks", {})
+    installed = any(is_ours(h) for groups in hooks.values() for group in groups for h in group.get("hooks", []))
     for name, matcher in (("SessionStart", "startup|clear|compact"), ("PreToolUse", "Read"), ("PostToolUse", "Bash|mcp__.*")):
         groups = []
         for group in hooks.get(name, []):

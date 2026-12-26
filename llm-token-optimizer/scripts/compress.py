@@ -63,12 +63,23 @@ class Vault:
 
 # Comments that tools act on. They change what the code does or how it is checked, so they stay.
 DIRECTIVE = re.compile(
-    r"(?:#|//+|/\*+)[!@#\s]*(?:type:|noqa|pragma|pylint|pyright|ruff|mypy|flake8|isort|fmt:|yapf|nosec|cython|distutils|"
-    r"go:|\+build|export\s|line\s|nolint|ts-|eslint|jshint|jslint|tslint|biome|prettier|istanbul|c8\s|v8\s|vite-|webpack|"
-    r"__PURE__|__NO_SIDE_EFFECTS__|jsx|flow|sourceMappingURL|<reference|<amd|nosonar|noinspection|clang-|iwyu|safety:|"
-    r"swiftlint|swift-|ktlint|detekt|phpcs|phpstan|psalm|stylelint|scalafmt|scalastyle|dart|ignore|language=|coverage|"
-    r"shellcheck|rubocop|frozen_string_literal|typed:|yamllint|yaml-language-server|syntax=|checkov|tflint|region|endregion)",
-    re.I)
+    # These only count without a space after the comment sign.
+    r"(?-i://(?:go:\w|export \w+\s*$|line \S*\d)|(?://\s*)?#(?:end)?region\b)|"
+    r"(?:#|//+|/\*+)[!@#\s]*(?:type:|noqa\b|pragma\b|pylint:|pyright:|ruff:|mypy:|flake8[:=]|isort:|fmt:|yapf:|nosec\b|cython:|"
+    r"distutils:|\+build\s|nolint\b|ts-(?:ignore|expect-error|nocheck|check)\b|eslint(?:-\w|\s+[\w@/-]+:)|js[hl]int\s+\w+:|tslint:|"
+    r"(?:biome|prettier|tflint|swift-format|vite)-ignore|(?:istanbul|c8|v8)\s+ignore|webpack\w+:|__PURE__|__NO_SIDE_EFFECTS__|"
+    r"@jsx|@flow\b|\$Flow\w|sourceMappingURL=|<reference\s|<amd-|nosonar\b|noinspection\s|clang-(?:format|tidy)|iwyu pragma|safety:|"
+    r"swiftlint:|ktlint-|detekt:|phpcs:|phpstan-|psalm-|stylelint-|scalafmt:|scalastyle:|@dart\s*=|language=|coverage:ignore|"
+    r"ignore(?:_for_file)?:|ignore[- ](?:next|line|file|start|end|block)\b|shellcheck\s+\w+=|rubocop:|frozen_string_literal:|"
+    r"typed:|yamllint\s+(?:dis|en)able|yaml-language-server:|syntax=|checkov:)",
+    re.I | re.M)
+
+
+def is_directive(comment):
+    """Whether a # comment, or a second one behind it as in "# why  # noqa", is a directive."""
+    return any(DIRECTIVE.match(comment, m.start()) for m in re.finditer("#", comment))
+
+
 NESTED = {".rs", ".swift", ".kt", ".kts", ".scala", ".dart"}  # block comments can hold block comments
 MULTILINE = {".rs", ".php"}  # a plain string may run over several lines
 
@@ -98,7 +109,7 @@ def strip_python(src, vault):
                 continue
             elif tok.type == tokenize.STRING and "\n" in tok.string:
                 cuts.append((at(tok.start), at(tok.end), True))
-            elif tok.type == tokenize.COMMENT and not DIRECTIVE.match(tok.string) and not (
+            elif tok.type == tokenize.COMMENT and not is_directive(tok.string) and not (
                     tok.start[0] <= 2 and re.match(r"#!|#.*coding[:=]", tok.string)):
                 cuts.append((at(tok.start), at(tok.end), False))
     except (tokenize.TokenError, SyntaxError):
@@ -185,6 +196,9 @@ def strip_c_like(src, ext, vault):
         elif ch == "'" and ext == ".rs" and not RUST_CHAR.match(src, i):
             end = i + 1  # a lifetime such as 'a
             out.append(ch)
+        elif ch == "'" and ext in C_FAMILY and i + 1 < n and src[i + 1].isalnum() and IN_NUMBER.search("".join(out[-40:])):
+            end = i + 1  # a digit separator, as in 1'000
+            out.append(ch)
         elif ch in "'\"":
             end = end_of_string(src, i, ext in MULTILINE)
             out.append(vault.hide(src[i:end]) if "\n" in src[i:end] else src[i:end])
@@ -215,6 +229,10 @@ def strip_c_like(src, ext, vault):
 RUST_CHAR = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[^}]*\}|.)|[^\\'\n])'")
 
 
+C_FAMILY = {".c", ".h", ".cc", ".cpp", ".hpp"}
+IN_NUMBER = re.compile(r"(?<![\w.'])\.?\d[\w.']*$")  # not the L of L'x' or the u8 of u8'x'
+
+
 def starts_regex(out):
     before = "".join(out[-40:]).rstrip()
     if before.endswith(")"):  # a regex after `if (...)`, a division after any other bracket
@@ -229,6 +247,46 @@ def starts_regex(out):
             or bool(re.search(r"\b(?:return|typeof|case|in|of|void|delete|throw|else|do)$", before)))
 
 
+def comment_start(line):
+    """Index of the # that opens a comment, or None if there is none or a quote makes it unclear."""
+    if line.lstrip().startswith("#"):
+        return line.index("#")
+    if "`" in line or re.search(r"\\['\"]", line):
+        return None
+    quote = ""
+    for i, ch in enumerate(line):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and line[i - 1].isspace() and line[i + 1:i + 2].isspace():
+            return i
+        elif ch == "#" and line[i - 1].isspace() and DIRECTIVE.match(line, i):
+            return i
+    return None
+
+
+def quoted_lines(lines):
+    """Numbers of the shell lines that start inside a quoted string, or None if the last quote never closes."""
+    quote, found = "", set()
+    for n, line in enumerate(lines):
+        if quote:
+            found.add(n)
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if ch == "\\" and quote != "'":
+                i += 1
+            elif quote:
+                quote = "" if ch == quote else quote
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "#" and (i == 0 or line[i - 1] in " \t;"):
+                break
+            i += 1
+    return None if quote else found
+
+
 def strip_hash(src, ext):
     # Heredocs and YAML block scalars can hold lines that only look like comments.
     if "<<" in src or '"""' in src or "'''" in src or "=begin" in src:
@@ -236,18 +294,15 @@ def strip_hash(src, ext):
     if ext in (".yaml", ".yml") and re.search(r"(?m)[|>][+-]?\d?[ \t]*$", src):
         return None
     lines = src.split("\n")
+    quoted = quoted_lines(lines) if ext in (".sh", ".bash", ".zsh") else set()
+    if quoted is None:
+        return None
     for n, line in enumerate(lines):
-        if n == 0 and line.startswith("#!"):
+        if n == 0 and line.startswith("#!") or n in quoted:
             continue
-        if DIRECTIVE.search(line):
-            continue
-        if line.lstrip().startswith("#"):
-            lines[n] = ""
-            continue
-        # Only cut a trailing comment when no quote could be hiding the '#'.
-        m = re.search(r"\s#\s", line)
-        if m and not re.search(r"['\"`]", line):
-            lines[n] = line[:m.start()]
+        at = comment_start(line)
+        if at is not None and not is_directive(line[at:]):
+            lines[n] = line[:at].rstrip()
     return "\n".join(lines)
 
 
@@ -285,7 +340,9 @@ SERIOUS = (r"error|exception|fail|fatal|critical|panic|traceback|killed|abort|as
 SERIOUS_LINE = re.compile(SERIOUS, re.I)
 TROUBLE = re.compile(SERIOUS + r"|warn|denied|refused|rejected|timed? ?out|cannot|can't|could not|unable|not found|no such|"
                      r"missing|invalid|undefined|unexpected|unresolved|unreachable|mismatch|conflict|corrupt|violat|deprecat|"
-                     r"skipp|\bexpected\b|\bactual\b", re.I)
+                     r"skipp|\bexpected\b|\bactual\b|(?:\bHTTP\S*\s+|\bstatus(?:[ _]?code)?[\"']?[=:\s]+|\"\s)"
+                     r"(?:401|403|404|408|409|422|429)\b", re.I)
+FATAL = re.compile(r"fatal|panic|\boom\b|out of memory|killed|segfault", re.I)
 # Lines of a stack trace: Python, Java, JavaScript, C#, Rust and Go.
 FRAME = re.compile(r"\s*File \"|\s+at \S|\s*\d+: +0x|\s*\.\.\. \d+ more|\s+\S+\.\w+:\d+|\s*-->? \S+:\d+|\s*\d* \| |\s*[\^~]{2,}")
 STAMP = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?|\b\d\d:\d\d:\d\d(?:[.,]\d+)?\b")
@@ -324,9 +381,10 @@ def compress_log(text, level, notes):
     if level == 3 and len(out) > 20:
         keep = set(range(3)) | set(range(len(out) - 10, len(out)))
         serious = [bool(SERIOUS_LINE.search(line)) for line in out]
-        before = 8 if sum(serious) <= 8 else 2  # the cause is often a few lines before the error
+        few = sum(serious) <= 8  # the cause is often a few lines before the error
         for n, line in enumerate(out):
             if serious[n]:
+                before = 8 if few else 5 if FATAL.search(line) else 2
                 keep |= set(range(max(0, n - before), min(len(out), n + 3)))
                 end = n + 1
                 while end < len(out) and end - n < 60 and (FRAME.match(out[end]) or FRAME.match(out[end - 1])):
@@ -554,7 +612,9 @@ def tidy(text):
 
 COPYRIGHT = re.compile(r"\s*(?:(?:\u00a9|\(c\)|copyright)[^.!?]{0,80}[.,]?\s*)?all rights reserved[.!]?\s*$", re.I)
 DISCLAIMER = re.compile(
-    r"\bnot (?:the|an) (?:named |intended )+(?:recipient|addressee)|(?:e-?mail|message|communication)[^.]*\b(?:confidential|privileged)\b[^.]*"
+    r"\bif you are not (?:the|an) (?:named |intended )+(?:recipient|addressee)\b[^.]*"
+    r"\b(?:notify (?:us|me|the sender)|delete|destroy|disclos\w+|disseminat\w+|distribut\w+|copy(?:ing)?|prohibited|unlawful)\b|"
+    r"(?:e-?mail|message|communication)[^.]*\b(?:confidential|privileged)\b[^.]*"
     r"\b(?:intended|addressee|solely|attachments?)\b|received this (?:e-?mail|message|communication) in error|"
     r"consider the environment before printing|"
     r"^\s*(?:sent from my \w+|get outlook for \w+|unsubscribe\b[^.]{0,60}|"
@@ -609,6 +669,9 @@ def drop_boilerplate(text):
     # Closing signature: drop the "Kind regards" line, keep the name and contact details.
     for i in range(len(lines) - 1, max(-1, len(lines) - 14), -1):
         if SIGN_OFF.match(lines[i]):
+            tail = [ln.strip() for ln in lines[i + 1:] if ln.strip()]
+            if lines[i].strip() == "--" and (len(tail) > 7 or any(len(t) >= 70 or re.search(r"[.!?]$", t) for t in tail)):
+                continue  # a divider between paragraphs
             del lines[i]
             break
     return "\n".join(lines)

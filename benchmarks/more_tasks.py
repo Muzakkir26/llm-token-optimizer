@@ -74,11 +74,15 @@ def sets(has, load, same):
         with open("T/answers.json") as fh:
             right = json.load(fh)
         amount = re.sub(r"(\d)(?=(\d{3})+$)", r"\1[,. ]?", str(right["deal"]["amount"]))
+
+        def money(cents):
+            whole = re.sub(r"(\d)(?=(\d{3})+$)", r"\1[,. ]?", str(cents // 100))
+            return r"\b%s[.,]?%02d\b" % (whole, cents % 100)
         out["app"] = {
             "connected app": ("t_crm", ["In the CRM, what is the largest won deal for Kestrel Labs? Give its id, amount, owner and creation date."],
                               has(right["deal"]["id"].replace("_", "_?"), amount, right["deal"]["owner"]["name"])),
             "JSON from a command": ("t_api", ["Run bin/shop orders. Which refunded orders went to Norway? Give the order ids and totals."],
-                                    has(*[o["order_id"] for o in right["refunds"]])),
+                                    has(*[o["order_id"] for o in right["refunds"]], *[money(o["total_cents"]) for o in right["refunds"]])),
             "search with bundled files": ("t_min", ["Where is formatMoney defined, and which source files call it?"],
                                           has(r"src/money\.js", "cart", "invoice", "refund"))}
     return out
