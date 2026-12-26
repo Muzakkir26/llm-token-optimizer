@@ -1,21 +1,24 @@
 """run_one(template_dir, prompts, arm) -> dict with cost, tokens, final texts and workdir."""
-import json, os, shutil, subprocess, tempfile, uuid
+import json, os, shutil, subprocess, sys, uuid
 HERE=os.path.dirname(os.path.abspath(__file__)); SKILL=os.path.join(os.path.dirname(HERE),"llm-token-optimizer")
 def prepare(template, arm):
     d=os.path.join(HERE,"runs",uuid.uuid4().hex[:10],"work"); shutil.copytree(template,d)
     g=lambda *a: subprocess.run(["git","-c","user.name=x","-c","user.email=x@x",*a],cwd=d,capture_output=True)
     g("init","-q"); g("add","-A"); g("commit","-qm","base")
     open(d+"/.git/info/exclude","a").write(".claude\n")
-    if arm not in("with","without"):  # any other setup is a CLAUDE.md file in setups/
+    if arm not in("with","without","skill"):  # any other setup is a CLAUDE.md file in setups/
         open(d+"/.git/info/exclude","a").write("CLAUDE.md\n"); shutil.copy(HERE+"/setups/"+arm+".md",d+"/CLAUDE.md")
-    if arm=="with":
+    if arm in("with","skill"):
         shutil.copytree(SKILL,d+"/.claude/skills/llm-token-optimizer",ignore=shutil.ignore_patterns("__pycache__"))
-        subprocess.run(["python3",".claude/skills/llm-token-optimizer/scripts/hook.py","--install","--project"],cwd=d,capture_output=True,check=True)
+        if arm=="with": subprocess.run([sys.executable,".claude/skills/llm-token-optimizer/scripts/hook.py","--install","--project"],cwd=d,capture_output=True,check=True)
     return d
 def run_one(template, prompts, arm, model="sonnet", cap="0.8"):
     d=prepare(template,arm); out=dict(arm=arm,dir=d,cost=0,turns=0,output=0,cached=0,written=0,fresh=0,texts=[],hook=0,skill=0); sid=None
     for i,p in enumerate(prompts):
         cmd=["claude","-p",p,"--model",model,"--setting-sources","project,local","--strict-mcp-config","--allowedTools","Read","Edit","Write","Bash","Grep","Glob","Skill","--max-budget-usd",cap,"--output-format","stream-json","--verbose"]
+        if template.endswith("t_crm"):  # the connected app
+            app=json.dumps({"mcpServers":{"crm":{"command":sys.executable,"args":[os.path.join(HERE,"crm_server.py")]}}})
+            at=cmd.index("--allowedTools"); cmd[at:at+1]=["--mcp-config",app,"--allowedTools","mcp__crm__list_deals"]
         if sid: cmd+=["--resume",sid]
         r=subprocess.run(cmd,cwd=d,capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=420)
         open(os.path.dirname(d)+"/log%d.jsonl"%i,"w").write(r.stdout)

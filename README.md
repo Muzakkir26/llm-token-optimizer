@@ -20,6 +20,7 @@ PDF files also need `pip install pypdf`.
 Ten tasks, three runs each with and without the skill and its hook, on Claude Sonnet 5.6 in Claude Code.
 Every run, on both sides, gave a correct result by automatic checks.
 
+<!-- table: first -->
 | Task | Without | With | Change |
 |---|---|---|---|
 | Three facts from a long handbook | $0.089 | $0.041 | -54% |
@@ -33,6 +34,7 @@ Every run, on both sides, gave a correct result by automatic checks.
 | Long server log | $0.070 | $0.072 | +4% |
 | Bug fix, argument parser | $0.063 | $0.074 | +16% |
 | **All tasks** | **$0.672** | **$0.559** | **-17%** |
+<!-- end -->
 
 The 95% interval for the total is -27% to -8%. One baseline run read the whole handbook and cost four times
 the usual amount. Without that run the total is -11%. With three runs per task, treat single rows as rough.
@@ -44,36 +46,47 @@ runs. Install the hook to get these results. See [benchmarks](benchmarks/README.
 
 Four questions about long documents that were not used while building the skill. All 84 runs were correct.
 
+<!-- table: documents -->
 | Question | Sonnet 5.6, without | With | Change | Haiku 5.5, change |
 |---|---|---|---|---|
 | Three clauses in a PDF contract | $0.098 | $0.042 | -57% | -54% |
 | Two decisions in Word meeting minutes | $0.047 | $0.031 | -33% | -45% |
-| Two invoices in an Excel file | $0.037 | $0.033 | -13% | -25% |
+| Two invoices in an Excel file | $0.037 | $0.033 | -13% | -26% |
 | Two facts in PDF release notes | $0.054 | $0.037 | -32% | -57% |
 | **All questions** | **$0.236** | **$0.143** | **-39%** | **-49%** |
+<!-- end -->
 
 These need the hook. With the skill alone, the same questions cost about 21% less on Sonnet and 14% less on Haiku.
 
 ### Long chats and calculations
 
+<!-- table: chats -->
 | Test | Sonnet 5.6 | Haiku 5.5 |
 |---|---|---|
-| One chat with ten questions about documents and code | **-44%** | **-30%** |
+| One chat with ten questions about documents and code | -44% | -30% |
 | Adding up and comparing rows of a spreadsheet | 0% | -15% |
+<!-- end -->
 
 The chat was run twice per side on Sonnet and three times on Haiku. The skill keeps less text in the
 conversation, and every later question pays for that text again. For calculations in a spreadsheet the skill alone, without the hook, costs slightly more.
 
 ### New tasks and connected apps
 
-Costs are against no skill. The seven new tasks were not used while improving the skill. Three of the ten chat
+Costs are against no skill, with 95% intervals. The seven new tasks were not used while improving the skill. Three of the ten chat
 questions were. The tables above were measured with earlier versions of the skill.
+One row is a loss: on Sonnet, JSON printed by a command cost more, though the runs vary too much to be sure.
 
+<!-- table: new -->
 | Test | Sonnet 5.6 | Haiku 5.5 |
 |---|---|---|
-| Seven new tasks: a bug fix, a log, a code question, a real PDF and three "explain this" questions | **-21%** | **-19%** |
-| One chat with ten "explain this" questions | **-39%** | **-20%** |
-| A question about data from a connected app (MCP) | **-38%** | **-31%** |
+| Seven new tasks: a bug fix, a log, a code question, a real PDF and three "explain this" questions | -21% (-28% to -14%) | -19% (-24% to -15%) |
+| One chat with ten "explain this" questions | -39% (-44% to -35%) | -20% (-26% to -13%) |
+| A question about data from a connected app (MCP) | -38% (-39% to -37%) | -32% (-33% to -32%) |
+| A question about JSON that a command prints | +12% (-6% to +33%) | -26% (-40% to -9%) |
+| A code search that also hits bundled files | +1% (-4% to +4%) | +2% (-1% to +4%) |
+<!-- end -->
+
+Version 1.3 fixed errors and was checked on six log, search and app tasks: -19% (-24% to -14%) on Sonnet 5.6 and -10% (-16% to -3%) on Haiku 5.5. All answers were correct.
 
 ## Install
 
@@ -92,14 +105,16 @@ Install `tiktoken` for closer token counts. Without it the scripts use a charact
 
 ## Examples
 
+On Windows, use `python` instead of `python3`.
+
 ```sh
-python llm-token-optimizer/scripts/skim.py src/
-python llm-token-optimizer/scripts/skim.py src/app.py --show main
-python llm-token-optimizer/scripts/skim.py contract.pdf --find "notice|interest|liability"
-python llm-token-optimizer/scripts/table.py sales.xlsx --where "Region=East" --sum Total --by Product
-npm test 2>&1 | python llm-token-optimizer/scripts/compress.py - --as log
-python llm-token-optimizer/scripts/compress.py notes.txt --level 2
-python llm-token-optimizer/scripts/count_tokens.py src/ --price 3
+python3 llm-token-optimizer/scripts/skim.py src/
+python3 llm-token-optimizer/scripts/skim.py src/app.py --show main
+python3 llm-token-optimizer/scripts/skim.py contract.pdf --find "notice|interest|liability"
+python3 llm-token-optimizer/scripts/table.py sales.xlsx --where "Region=East" --sum Total --by Product
+npm test 2>&1 | python3 llm-token-optimizer/scripts/compress.py - --as log
+python3 llm-token-optimizer/scripts/compress.py notes.txt --level 2
+python3 llm-token-optimizer/scripts/count_tokens.py src/ --price 3
 ```
 
 ## Automatic mode for Claude Code
@@ -107,7 +122,7 @@ python llm-token-optimizer/scripts/count_tokens.py src/ --price 3
 The plugin turns this on. If you copied the folder to `~/.claude/skills/` instead, run:
 
 ```sh
-python ~/.claude/skills/llm-token-optimizer/scripts/hook.py --install
+python3 ~/.claude/skills/llm-token-optimizer/scripts/hook.py --install
 ```
 
 This adds three hooks to `~/.claude/settings.json` after making a backup. Use `--project` to change only
@@ -116,12 +131,14 @@ the current project, and `--uninstall` to remove them. Start a new session after
 - **Session start.** Adds five short working rules, about 140 tokens. If the project has Word, Excel, PowerPoint,
   PDF or Jupyter files, it also names them and says how to search them.
 - **Files over 200 lines.** The first full read, or plain `cat` with or without line numbers, returns an outline. Repeating it returns the file.
-- **Build, test, install and log commands.** Output over 8,000 characters is shortened. Error and
-  warning lines stay, and the full output is saved to a file. Diffs are left alone.
+- **Build, test, install and log commands.** Output over 8,000 characters is shortened. Runs of similar lines go first. If
+  that is not enough, it keeps the start, the end, and lines that look like errors or warnings with the lines around them.
+  A cause that uses none of the usual words can be cut, so the note says what was done and where the full output is.
+  Diffs are left alone.
 - **Data from connected apps and commands.** JSON over 3,000 characters becomes a table with every value kept. In searches,
   lines over 2,000 characters are cut around the match.
 
-Commands that exit with an error are not shortened. If the hook itself fails, the call goes ahead as
+Commands that exit with an error or are stopped are not shortened. If the hook itself fails, the call goes ahead as
 normal. Files outside the project, and files covered by a deny or ask rule for Read, are left to Claude
 Code's own permission check. Files the hook saves are kept in `~/.cache/llm-token-optimizer` and removed
 after a week.
@@ -132,7 +149,7 @@ Environment settings: `LLM_TOKEN_OPTIMIZER_OFF=1` turns it off. `LLM_TOKEN_OPTIM
 ## See where tokens went
 
 ```sh
-python ~/.claude/skills/llm-token-optimizer/scripts/audit.py --last 5
+python3 ~/.claude/skills/llm-token-optimizer/scripts/audit.py --last 5
 ```
 
 With the plugin, ask Claude "where did my tokens go?" instead.
@@ -142,7 +159,7 @@ Run it in a project folder. It reads Claude Code's transcripts on your machine a
 ## Develop
 
 ```sh
-python -m unittest discover tests
+python3 -m unittest discover tests
 rm -f llm-token-optimizer.skill && zip -rX llm-token-optimizer.skill llm-token-optimizer -x '*__pycache__*'
 ```
 

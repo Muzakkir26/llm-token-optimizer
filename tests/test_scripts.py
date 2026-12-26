@@ -55,7 +55,7 @@ class Compress(unittest.TestCase):
             self.assertEqual(level2(same), same)
 
     def test_grammar_after_edits(self):
-        self.assertEqual(level2("It is an extremely large file."), "It is a large file.")
+        self.assertEqual(level2("It is an extremely large file."), "It is an extremely large file.")
         self.assertEqual(level2("A large number of the servers failed."), "Many of the servers failed.")
         self.assertEqual(level2("Please note that npm is slow."), "npm is slow.")
         self.assertEqual(level2("Please note that in order to log in, wait."), "To log in, wait.")
@@ -97,6 +97,44 @@ class Compress(unittest.TestCase):
         self.assertLessEqual(len(out), 0.33 * len(text))
 
 
+    def test_facts_near_legal_words_stay(self):
+        for fact in ("Verify the intended recipient before wiring $50,000 to account 99812.",
+                     "All rights reserved under clause 4.2 expire on 1 June 2027.",
+                     "Latency is extremely high and the checkout is very broken."):
+            self.assertEqual(level2("Hello.\n\n" + fact), "Hello.\n" + fact)
+        for gone in ("\u00a9 2024 Acme Ltd. All rights reserved.", "If you are not the intended recipient, delete this message.",
+                     "This email is confidential and intended solely for the addressee."):
+            self.assertEqual(level2("Meet at 5.\n\n" + gone), "Meet at 5.", gone)
+
+    def test_contact_details_stay(self):
+        out = level2("We meet Monday.\n\nThanks,\nElena Ortiz\nVP Operations\n+1 555-0199\nelena@example.com\n")
+        self.assertEqual(out, "We meet Monday.\nElena Ortiz\nVP Operations\n+1 555-0199\nelena@example.com")
+
+    def code(self, ext, text):
+        return c.compress(text, 1, ext)[0]
+
+    def test_directives_stay(self):
+        for ext, keep, drop in (
+                (".go", "//go:build linux\n//go:embed assets/*\npackage main", "// note\n"),
+                (".ts", "// @ts-expect-error legacy\n// eslint-disable-next-line\nconst x = 1; /* istanbul ignore next */", "// note\n"),
+                (".py", "#!/usr/bin/env python3\n# type: ignore[arg-type]\nx = 1  # noqa: E501", "# note\n"),
+                (".sh", "#!/bin/sh\n# shellcheck disable=SC2086\necho $x", "# note\n")):
+            first, rest = keep.split("\n", 1)
+            self.assertEqual(self.code(ext, first + "\n" + drop + rest), keep)
+
+    def test_rust(self):
+        src = "fn f<'a>(x: &'a str) -> &'a str { // one\n    /* two /* three\n */ four */\n    let q = '\"'; let e = '\\''; x // five\n}"
+        self.assertEqual(self.code(".rs", src), "fn f<'a>(x: &'a str) -> &'a str {\n    let q = '\"'; let e = '\\''; x\n}")
+        lines = 'let s = "one // not a comment\n\n  two /* nor this */"; // gone'
+        self.assertEqual(self.code(".rs", lines), lines[:-8])
+
+    def test_regex_or_division(self):
+        self.assertEqual(self.code(".js", "if (ok(1)) /a/*b/.test(s);\nconst after = 1;"), "if (ok(1)) /a/*b/.test(s);\nconst after = 1;")
+        self.assertEqual(self.code(".js", "x = (a + b) / 2; // note\ny = c / d;"), "x = (a + b) / 2;\ny = c / d;")
+        unclosed = "a = 1; /* open\nconst after = 1;"
+        self.assertEqual(self.code(".js", unclosed), unclosed)
+
+
 class Log(unittest.TestCase):
     LOG = ("\x1b[32mstart\x1b[0m\n"
            + "".join("2025-03-01 10:00:%02d GET /item/%d 200\n" % (i, i) for i in range(30))
@@ -110,6 +148,20 @@ class Log(unittest.TestCase):
                 self.assertIn(keep, out)
             self.assertNotIn("\x1b", out)
             self.assertIn("retry  [x5]", out)
+
+    def test_causes_and_traces_survive(self):
+        steps = ["go %s" % w for w in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+        trace = (["Traceback (most recent call last):"]
+                 + [t for n in range(8) for t in ('  File "m%d.py", line %d, in f' % (n, n), "    call_%d()" % n)] + ["StopIteration"])
+        for part in (["read ENOENT"], ["GET /pay status=503"], ["worker exited with code 2"], trace,
+                     ["cause: no column user_id"] + ["leaving %s" % w for w in "abcdef"] + ["make: *** Error 1"],
+                     ["AssertionError"] + ["- expected value: %d" % n for n in range(6)]):
+            for level in (2, 3):
+                out = c.compress("\n".join(steps + part + steps), level, ".log")[0]
+                for line in part:
+                    self.assertIn(line, out)
+                if level == 3:
+                    self.assertNotIn("go z", out)
 
     def test_similar_lines_are_counted(self):
         self.assertIn("/item/15 ", c.compress(self.LOG, 1, ".log")[0])
@@ -253,6 +305,49 @@ class Hook(unittest.TestCase):
         path = out["stdout"].split("Full output: ")[1].split("]")[0]
         with open(path) as fh:
             self.assertEqual(fh.read(), self.LOG)
+
+    def test_failed_and_stopped_commands_are_left_alone(self):
+        for extra in ({"interrupted": True}, {"exit_code": 2}):
+            self.assertIsNone(self.send(self.bash("make", self.LOG, **extra)))
+
+    def test_note_says_what_was_cut(self):
+        words = "\n".join("compiled %s for %s" % (chr(97 + n % 26) * (n % 9 + 1), chr(97 + n % 23) * 9) for n in range(500))
+        self.assertIn("Runs of similar lines were cut", self.send(self.bash("make", self.LOG))["updatedToolOutput"]["stdout"])
+        self.assertIn("Other lines were cut, so search the full output",
+                      self.send(self.bash("make", words))["updatedToolOutput"]["stdout"])
+
+    def test_one_file_under_two_names(self):
+        self.assertIsNotNone(self.send(self.read()))
+        self.assertIsNone(self.send(self.read(file_path=os.path.join(self.home, ".", "big.py"))))
+
+    def test_search_words_are_found(self):
+        line = "a.min.js:3:" + "5 js include " + "x" * 4000 + "TARGET(" + "y" * 4000
+        for command in ("rg --max-count 5 'TARGET\\(' a.min.js", 'rg -m5 -g "*.js" TARGET', "grep -rnA 3 --include '*.js' 'TARGET(' .",
+                        "grep -e nothing -e TARGET f", "rg --regexp=TARGET", "git grep -n 'none\\|TARGET'", "grep -F 'TARGET(' f",
+                        "grep -nE 'none|TARGET' f", "cd x && rg -- TARGET"):
+            self.assertIn("TARGET(", self.send(self.bash(command, line))["updatedToolOutput"]["stdout"], command)
+        self.assertIn("to their start if it was not found",
+                      self.send(self.bash("rg absent", line))["updatedToolOutput"]["stdout"])
+
+    def test_empty_name_in_cat(self):
+        with open(self.big) as fh:
+            event = dict(self.bash('cat "" big.py', fh.read()), cwd=self.home)
+        self.assertIsNotNone(self.send(event))
+
+    def test_settings_with_a_byte_order_mark(self):
+        path = os.path.join(self.home, ".claude", "settings.json")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8-sig") as fh:
+            fh.write('{"model": "x"}')
+        self.assertEqual(run("hook.py", "--install", env=self.env).returncode, 0)
+        with open(path) as fh:
+            data = json.load(fh)
+        data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        run("hook.py", "--install", env=self.env)
+        with open(path + ".llm-token-optimizer.bak", encoding="utf-8-sig") as fh:
+            self.assertEqual(json.load(fh), {"model": "x"})  # still the file from before the first install
 
     def test_truncated_output_uses_the_saved_file(self):
         path = os.path.join(self.home, "full.txt")
@@ -504,6 +599,18 @@ class Documents(unittest.TestCase):
                 self.assertNotIn("Traceback", res.stderr)
 
 
+class Office(unittest.TestCase):
+    def test_document_types_are_refused(self):
+        import zipfile
+        for head, coding in (("<!--%s-->" % ("x" * 2100), "utf-8"), ('<?xml version="1.0" encoding="utf-16"?>', "utf-16")):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "a.docx")
+                with zipfile.ZipFile(path, "w") as z:
+                    z.writestr("word/document.xml", (head + '<!DOCTYPE w [<!ENTITY b "z">]><w>&b;</w>').encode(coding))
+                res = run("skim.py", path)
+            self.assertIn("unexpected XML", res.stderr)
+
+
 class Table(unittest.TestCase):
     ROWS = ("Id,Day,Region,Amount\n1,2025-05-30,East,\"1,000.50\"\n2,2025-06-02,East,20\n3,2025-06-09,West,$5\n"
             "4,2025-07-01,east,(10)\n5,2025-07-02,West,n/a\nTotal,,,1015.50\n")
@@ -511,7 +618,7 @@ class Table(unittest.TestCase):
     def table(self, *args, rows=ROWS):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "a.csv")
-            with open(path, "w") as fh:
+            with open(path, "w", encoding="utf-8") as fh:
                 fh.write(rows)
             res = run("table.py", path, *args)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -537,6 +644,18 @@ class Table(unittest.TestCase):
         many = "Id,N\n" + "".join("%d,1\n" % i for i in range(100))
         self.assertIn("ONLY 60 OF 100 GROUPS SHOWN", self.table("--by", "Id", "--sum", "N", rows=many).split("\n")[0])
 
+    def test_currencies_are_not_mixed(self):
+        rows = "A,N\nx,$100\ny,\u20ac200\nz,\u20ac5\n"
+        self.assertIn("NOT ADDED UP: N mixes currencies ($, \u20ac)", self.table("--sum", "N", rows=rows))
+        self.assertIn("N = 205 | rows 2", self.table("--sum", "N", "--where", "N~\u20ac", rows=rows))
+        rows = "N,Currency\n1,EUR\n2,USD\n"
+        self.assertIn("CAREFUL: these rows have several currencies (EUR, USD)", self.table("--sum", "N", rows=rows))
+        self.assertNotIn("CAREFUL", self.table("--sum", "N", "--by", "currency", rows=rows))
+
+    def test_small_numbers_are_not_rounded_away(self):
+        self.assertIn("N = 0.004 | rows 1 | average 0.004 |", self.table("--sum", "N", rows="A,N\nx,0.004\n"))
+        self.assertIn("N = 10 | rows 3 | average 3.33 | lowest 0.30 |", self.table("--sum", "N", rows="A,N\nx,0.3\ny,4.2\nz,5.5\n"))
+
     def test_unclear_numbers_are_not_guessed(self):
         self.assertIn("2 cells", self.table("--sum", "N", rows="A,N\nx,\"1.240,50\"\ny,5%\nz,3\n"))
 
@@ -549,6 +668,24 @@ class Table(unittest.TestCase):
 
 
 class Tidy(unittest.TestCase):
+    @staticmethod
+    def cells(row):
+        """Parse one row, with a marker for each empty place."""
+        text, quoted, before, i = "", False, "[", 0
+        while i < len(row):
+            ch = row[i]
+            if quoted:
+                text, i = text + ch, i + 1
+                if ch == "\\":
+                    text, i = text + row[i], i + 1
+                quoted = ch != '"'
+                before = ch
+                continue
+            if ch in ",]" and before == "," or ch == "," and before == "[":
+                text += '"(no such field)"'
+            quoted, before, text, i = ch == '"', ch, text + ch, i + 1
+        return json.loads(text)
+
     def rebuild(self, text):
         """Read tidy's output back into the original value."""
         lines, tables, head = text.split("\n"), {}, None
@@ -556,18 +693,20 @@ class Tidy(unittest.TestCase):
         if lines[0][0] in "{[":
             head, i = json.loads(lines[0]), 1
         while i < len(lines):
-            name, count = lines[i].rsplit(": ", 1)
+            name, count = lines[i].split(", an empty place")[0].rsplit(": ", 1)
             count, fixed, columns = int(count.split()[0]), {}, []
             i += 1
             if i < len(lines) and lines[i].startswith("the same in every record: "):
                 fixed, i = json.loads(lines[i].split(": ", 1)[1]), i + 1
             rows = [[]] * count
             if i < len(lines) and lines[i][0] == "[":
-                columns, rows, i = json.loads(lines[i]), [json.loads(r) for r in lines[i + 1:i + 1 + count]], i + 1 + count
+                columns, rows, i = json.loads(lines[i]), [self.cells(r) for r in lines[i + 1:i + 1 + count]], i + 1 + count
             tables[name] = []
             for row in rows:
                 record = {}
                 for key, value in list(fixed.items()) + list(zip(columns, row)):
+                    if value == "(no such field)":
+                        continue
                     at = record
                     for part in key.split(".")[:-1]:
                         at = at.setdefault(part, {})
@@ -588,13 +727,36 @@ class Tidy(unittest.TestCase):
             shape = {"k%d" % n: rnd.choice(values) for n in range(rnd.randint(1, 6))}
             rows = [{k: v if rnd.random() < 0.7 else (dict(v, p=rnd.random()) if isinstance(v, dict) and v else rnd.choice(values))
                      for k, v in shape.items()} for _ in range(rnd.randint(5, 9))]
+            if case % 3 == 0:  # leave a field out here and there
+                rows = [{k: v for n, (k, v) in enumerate(r.items()) if n == 0 or rnd.random() < 0.8} for r in rows]
             data = rnd.choice([rows, {"total": 3, "items": rows, "meta": {"next": None, "more": rows}}])
             text = tidy.tidy(json.dumps(data, indent=2))
             self.assertEqual(json.dumps(self.rebuild(text), sort_keys=True), json.dumps(data, sort_keys=True))
 
     def test_unsafe_json_is_left_alone(self):
-        for text in ('{"a": 1.10}', '{"a": 1, "a": 2}', '{"a": NaN}', "not json", '{"a": 1e400}'):
+        for text in ('{"a": 1, "a": 2}', '{"a": "\ue000"}', '{"a": NaN}', "not json"):
             self.assertIsNone(tidy.tidy(text), text)
+
+    def test_numbers_keep_their_digits(self):
+        text = '{"a": 1.10, "b": -0, "c": 1E5, "e": 1e400, "d": 123456789012345678901234567890.5}'
+        self.assertEqual(tidy.tidy(text), text.replace(" ", ""))
+        rows = "[%s]" % ", ".join('{"id": %d, "price": %d.90}' % (n, n) for n in range(6))
+        self.assertIn('["id","price"]\n[0,0.90]\n[1,1.90]', tidy.tidy(rows))
+
+    def test_missing_fields_are_empty_places(self):
+        rows = [dict({"id": n, "state": "s%d" % n, "note": None}, **({"tag": n} if n % 3 else {})) for n in range(9)]
+        out = tidy.tidy(json.dumps(rows)).split("\n")
+        self.assertIn("an empty place means the record has no such field", out[0])
+        self.assertEqual(out[1:5], ['the same in every record: {"note":null}', '["id","state","tag"]', '[0,"s0",]', '[1,"s1",1]'])
+        unlike = [{"k%d" % n: n} for n in range(9)]
+        self.assertEqual(json.loads(tidy.tidy(json.dumps(unlike))), unlike)
+
+    def test_tables_never_share_a_name(self):
+        rows = [{"id": n} for n in range(6)]
+        out = tidy.tidy(json.dumps({"a.b": rows, "a": {"b": rows}}))
+        self.assertIn("\na.b: 6 records", out)
+        self.assertIn("\na.b (2): 6 records", out)
+        self.assertIn('"see table a.b (2) below"', out)
 
     def test_json_lines(self):
         text = "\n".join('{"id": %d, "state": "up"}' % n for n in range(6))
@@ -611,6 +773,13 @@ class Plugin(unittest.TestCase):
             hooks = json.load(fh)["hooks"]
         self.assertEqual(set(hooks), {"SessionStart", "PreToolUse", "PostToolUse"})
         self.assertIn("llm-token-optimizer/scripts/hook.py", hooks["PreToolUse"][0]["hooks"][0]["command"])
+
+
+class Benchmarks(unittest.TestCase):
+    def test_readme_matches_the_raw_data(self):
+        script = os.path.join(os.path.dirname(HERE), "benchmarks", "tables.py")
+        res = subprocess.run([sys.executable, script, "--check"], capture_output=True, encoding="utf-8")
+        self.assertEqual(res.returncode, 0, res.stderr)
 
 
 class Audit(unittest.TestCase):

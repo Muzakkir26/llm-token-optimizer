@@ -77,7 +77,7 @@ def private_dir(path):
 def first_time(event, path):
     """True once per file version, per session and per sub-agent."""
     who = "%s|%s" % (event.get("session_id", ""), event.get("agent_id", ""))
-    what = "%s|%s" % (path, os.stat(path).st_mtime_ns)
+    what = "%s|%s" % (os.path.normcase(os.path.realpath(path)), os.stat(path).st_mtime_ns)
     folder = private_dir(os.path.join(CACHE, "seen", hashlib.sha256(who.encode()).hexdigest()[:16]))
     try:
         os.close(os.open(os.path.join(folder, hashlib.sha256(what.encode()).hexdigest()[:24]),
@@ -183,7 +183,7 @@ def outline_cats(event, command, stdout):
         if flags not in (("", "n") if m.group(1) == "cat" else ("ba",)):
             continue
         numbered, before = m.group(1) == "nl" or flags == "n", 0
-        names = [n for n in names if n[0] != "-"]
+        names = [n for n in names if n and n[0] != "-"]
         names = [g for n in names for g in (sorted(glob.glob(n if os.path.isabs(n) else os.path.join(folders[0], n)))
                                             if re.search(r"[*?]", n) else [n])]
         for name in names:
@@ -198,11 +198,13 @@ def outline_cats(event, command, stdout):
             if numbered:  # the way cat -n and nl -ba print it
                 rows = text.replace("\r\n", "\n").split("\n")
                 rows = rows[:-1] if rows[-1] == "" else rows
-                text = "\n".join("%6d\t%s" % (before + n, row) for n, row in enumerate(rows, 1)).strip()
+                text = "\n".join("%6d\t%s" % (before + n, row) for n, row in enumerate(rows, 1))
                 before += len(rows)
             text = text.strip("\r\n")  # Claude Code trims blank lines around output
             if text not in stdout:  # Windows line endings may be gone from the output
                 text = text.replace("\r\n", "\n")
+            if text not in stdout:  # or the spaces before the first line number
+                text = text.strip()
             # Only swap text that is really there, so other output is never touched.
             if text and text in stdout:
                 note = outline_for(event, path, "Print the ranges you need with sed -n 'A,Bp'. If you do need the "
@@ -213,41 +215,89 @@ def outline_cats(event, command, stdout):
 
 
 def shrink_output(command, stdout):
-    """Return the compressed output, or None if it should be left alone."""
+    """Return (compressed output, what was done to it), or None if it should be left alone."""
     if len(stdout) < limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000) or not NOISY.search(command) or VERBATIM.search(command):
         return None
-    short = compress_log(stdout, 2, [])
+    short, done = compress_log(stdout, 2, []), "Runs of similar lines were cut, nothing else"
     if len(short) > limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000):
         short = compress_log(stdout, 3, [])
-    return short if len(short) < 0.7 * len(stdout) else None
+        done = ("Kept: the start, the end, and lines that look like errors or warnings with the lines around them. "
+                "Other lines were cut, so search the full output if the cause is not here")
+    return (short, done) if len(short) < 0.7 * len(stdout) else None
 
 
 TABLE_NOTE = "[llm-token-optimizer: the same JSON data, rewritten as a table to save tokens]\n"
 
 
+SEARCH = re.compile(r"(?:^|[;&|(]\s*)(git\s+grep|[ef]?grep|rg|ag)\b", re.M)
+
+
+def search_pattern(command):
+    """What a grep, rg or ag command looks for, as a regular expression. None if unclear."""
+    m = SEARCH.search(command)
+    tool = m.group(1)
+    grep = "grep" in tool
+    takes_value = set("ABCmefdD" if grep else "ABCmefgtTEjMrd" if tool == "rg" else "ABCmGpW")
+    long_value = re.compile(r"--(?:(?:after-|before-)?context|max-\w+|glob|iglob|type(?:-\w+)?|include|exclude(?:-dir)?|file|"
+                            r"threads|encoding|replace|color|colors|sort|sortr|engine|pre|ignore|ignore-dir|path-to-ignore|"
+                            r"binary-files|directories|devices|label|depth|file-search-regex)$")
+    words, found, plain, flags, i = shlex.split(command[m.end():]), [], [], "", 0
+    while i < len(words):
+        word, i = words[i], i + 1
+        if word == "--":
+            plain += words[i:i + 1]
+            break
+        if word.startswith("--"):
+            name, given, value = word.partition("=")
+            if name == "--regexp":
+                found.append(value if given else words[i])
+                i += not given
+            elif not given and long_value.match(name):
+                i += 1
+            flags += {"--fixed-strings": "F", "--literal": "F", "--extended-regexp": "E", "--perl-regexp": "P"}.get(name, "")
+        elif len(word) > 1 and word[0] == "-":
+            for n, letter in enumerate(word[1:], 2):
+                if letter in takes_value:
+                    value, i = (word[n:], i) if word[n:] else (words[i], i + 1)
+                    if letter == "e":
+                        found.append(value)
+                    break
+                flags += letter
+        elif word:
+            plain.append(word)
+    terms = found or plain[:1]
+    if not terms:
+        return None
+    if "F" in flags or tool == "fgrep":
+        return "|".join(map(re.escape, terms))
+    if grep and tool != "egrep" and not re.search("[EP]", flags):  # basic syntax: \| means or, | is a plain character
+        terms = [re.sub(r"\\?[|(){}+?]", lambda m: m.group()[1:] or "\\" + m.group(), t) for t in terms]
+    return "|".join(terms)
+
+
 def cut_long_lines(command, stdout):
     """Shorten search results from minified files, which have thousands of characters on one line."""
-    if len(stdout) < 3000 or not re.search(r"(?:^|[;&|(]\s*)(?:git\s+grep|[ef]?grep|rg|ag)\b", command, re.M):
+    if len(stdout) < 3000 or not SEARCH.search(command):
         return None
     lines = stdout.split("\n")
     if not any(len(ln) > 2000 for ln in lines):
         return None
-    pattern = None
     try:
-        words = shlex.split(re.split(r"\b(?:git\s+grep|[ef]?grep|rg|ag)\b", command, maxsplit=1)[1])
-        term = words[words.index("-e") + 1] if "-e" in words else next(w for w in words if w[0] != "-")
-        pattern = re.compile(term.replace(r"\|", "|"), re.I)
-    except (ValueError, IndexError, StopIteration, re.error):
-        pass
-    out, cut = [], 0
+        term = search_pattern(command)
+        patterns = [re.compile(term), re.compile(term, re.I)] if term else []
+    except (ValueError, IndexError, re.error):
+        patterns = []
+    out, cut, missed = [], 0, 0
     for ln in lines:
         if len(ln) > 2000:
-            m = pattern and pattern.search(ln)
+            m = next(filter(None, (p.search(ln) for p in patterns)), None)
             at = max(0, m.start() - 200) if m else 0
+            missed += not m
             where = re.match(r"(?:[^:\s]{1,200}:)?(?:\d+:)?", ln).group(0) if at else ""
             ln, cut = "%s%s%s ... [%d characters in this line]" % (where, "... " if at else "", ln[at:at + 600], len(ln)), cut + 1
         out.append(ln)
-    return "[llm-token-optimizer: %d very long lines cut around the first match. Use grep -o for more of one]\n%s" % (cut, "\n".join(out))
+    where = "around the first match" + (", or to their start if it was not found" if missed else "")
+    return "[llm-token-optimizer: %d very long lines cut %s. Use grep -o for more of one]\n%s" % (cut, where, "\n".join(out))
 
 
 def after_app(event):
@@ -270,6 +320,8 @@ def after_bash(event):
     response = event.get("tool_response")
     if not isinstance(response, dict) or response.get("isImage") or not isinstance(response.get("stdout"), str):
         return None
+    if response.get("interrupted") or any(response.get(k) for k in ("exit_code", "exitCode", "returncode")):
+        return None  # the cause of a failure can be on any line
     stdout, path = response["stdout"], response.get("persistedOutputPath")
     if path:
         # Claude Code cut this output short and saved the rest. Errors are often at
@@ -290,9 +342,10 @@ def after_bash(event):
     if lighter and (not path or len(lighter) < limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000)):
         new["stdout"] = lighter
         return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
-    short = shrink_output(command, stdout)
-    if short is None:
+    shrunk = shrink_output(command, stdout)
+    if shrunk is None:
         return None
+    short, done = shrunk
     if not path:
         name = hashlib.sha256((stdout + str(event.get("tool_use_id"))).encode("utf-8", "replace")).hexdigest()[:12]
         path = os.path.join(private_dir(os.path.join(CACHE, "output")), "%s.log" % name)
@@ -300,8 +353,8 @@ def after_bash(event):
                        encoding="utf-8", errors="replace") as fh:
             fh.write(stdout)
         clean_up()
-    note = ("[llm-token-optimizer: %d lines shortened to %d. Every error and warning line is still here. Full output: %s]\n"
-            % (stdout.count("\n") + 1, short.count("\n") + 1, path))
+    note = ("[llm-token-optimizer: %d lines shortened to %d. %s. Full output: %s]\n"
+            % (stdout.count("\n") + 1, short.count("\n") + 1, done, path))
     new["stdout"] = note + short
     return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
 
@@ -381,7 +434,7 @@ def settings(project, install):
     data = {}
     if os.path.exists(path):
         try:
-            with open(path, encoding="utf-8") as fh:
+            with open(path, encoding="utf-8-sig") as fh:
                 raw = fh.read()
             data = json.loads(raw) if raw.strip() else {}
         except ValueError as exc:
@@ -389,6 +442,7 @@ def settings(project, install):
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
             sys.exit("hook: %s has an unexpected shape. Nothing was changed." % path)
     before = json.dumps(data)
+    installed = bool(re.search(r"(?:llm-token-optimizer|token-saver)[^\s]*hook\.py", before))
     hooks = data.setdefault("hooks", {})
     for name, matcher in (("SessionStart", "startup|clear|compact"), ("PreToolUse", "Read"), ("PostToolUse", "Bash|mcp__.*")):
         groups = []
@@ -411,7 +465,8 @@ def settings(project, install):
         print("No change needed in %s" % path)
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    if install and os.path.exists(path):  # uninstalling keeps the copy from before the install
+    # The backup is the file from before the first install. Later runs keep it.
+    if install and os.path.exists(path) and not (installed and os.path.exists(path + ".llm-token-optimizer.bak")):
         shutil.copy2(path, path + ".llm-token-optimizer.bak")
         print("Backup: %s.llm-token-optimizer.bak" % path)
     target = os.path.realpath(path)

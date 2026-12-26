@@ -113,7 +113,8 @@ class Session:
         out = []
         for r in self.results:
             if r["name"] == "Bash":
-                short = shrink_output(str(r["args"].get("command", "")), r["text"])
+                shrunk = shrink_output(str(r["args"].get("command", "")), r["text"])
+                short = shrunk and shrunk[0]
                 if short is not None:
                     out.append((r, r["tokens"] - count_tokens(short, True)))
         return out

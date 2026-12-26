@@ -1,0 +1,219 @@
+"""Creates the document, chat, new and connected-app tasks in T/. Run build_tasks.py first.
+
+  pip install python-docx openpyxl python-pptx reportlab
+  pip download pypdf==7.4.2 --no-deps --no-binary :all:     (holds the real PDF for one task)
+"""
+import base64, datetime, glob, json, os, random, re, shutil, tarfile, textwrap, zlib
+from html import escape
+import docx, openpyxl, pptx
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate
+import crm_server
+
+DOCS = "T/docs/"
+STYLE = getSampleStyleSheet()
+
+
+def folder(path):
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def write(path, text):
+    folder(os.path.dirname(path))
+    with open(path, "w") as fh:
+        fh.write(text)
+
+
+def converted_and_made_up():
+    random.seed(5)
+    d = docx.Document()
+    for line in open("T/handbook/handbook.md"):
+        line = line.strip()
+        m = re.match(r"(#+) (.*)", line)
+        if m:
+            d.add_heading(m[2], min(len(m[1]), 4))
+        elif line:
+            d.add_paragraph(line)
+    d.save(DOCS + "handbook.docx")
+    flow = []
+    for line in open("T/changelog/CHANGELOG.md").read().split("\n")[:2600]:
+        line = re.sub(r"\(?\[?[0-9a-f]{7}\]?\(https?:[^)]*\)\)?|\(https?:[^)]*\)", "", line).strip()
+        m = re.match(r"(#+) (.*)", line)
+        if line:
+            flow.append(Paragraph(escape(m[2] if m else line), STYLE["Heading%d" % min(len(m[1]), 4)] if m else STYLE["Normal"]))
+    SimpleDocTemplate(DOCS + "release-notes.pdf").build(flow)
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Sales 2025"
+    sheet.append(["Invoice", "Date", "Customer", "Region", "Product", "Units", "Total", "Status"])
+    names = ["Northwind Traders", "Bluebird Cafe", "Halden Shipping", "Orchid Clinics", "Kestrel Labs", "Marlow & Sons",
+             "Tundra Outdoor", "Vega Print"]
+    for i in range(1800):
+        sheet.append(["INV-%05d" % (20000 + i), datetime.date(2025, 1, 2) + datetime.timedelta(i // 5), random.choice(names),
+                      random.choice(["North", "South", "East", "West"]), random.choice(["Desk", "Chair", "Lamp", "Shelf", "Cabinet"]),
+                      random.randint(1, 40), round(random.uniform(40, 4000), 2), random.choice(["Paid"] * 8 + ["Overdue", "Disputed"])])
+    targets = book.create_sheet("Targets")
+    targets.append(["Region", "Q1", "Q2", "Q3", "Q4", "Owner"])
+    for region, owner in zip(["North", "South", "East", "West"], ["Ingrid Dahl", "Tomas Reyes", "Mei Tanaka", "Omar Haddad"]):
+        targets.append([region] + [random.randint(100, 400) * 1000 for _ in range(4)] + [owner])
+    book.save(DOCS + "sales.xlsx")
+
+
+def slides():
+    random.seed(9)
+    deck = pptx.Presentation()
+    facts = {("Pricing", 2): "The Team plan moves from 18 to 21 euros per seat on 1 September.",
+             ("Security audit", 1): "The auditor found 7 issues. Two were rated high and both are closed.",
+             ("Hiring plan", 3): "Priya Raman leads the search for four engineers in Lisbon."}
+    filler = ["We spoke with teams in several countries about their daily work.", "Most groups want fewer tools and clearer reports.",
+              "The numbers are reviewed at the end of each month.", "Owners are listed in the shared tracker.",
+              "Next step is a short review with the leads.", "Feedback was positive overall, with some open questions."]
+    for title in ["Market overview", "Customer interviews", "Pricing", "Roadmap", "Hiring plan", "Support load", "Security audit",
+                  "Partnerships", "Budget", "Risks"]:
+        for n in range(1, 5):
+            slide = deck.slides.add_slide(deck.slide_layouts[1])
+            slide.shapes.title.text = "%s, part %d" % (title, n)
+            lines = random.sample(filler, 4)
+            if (title, n) in facts:
+                lines[2] = facts[title, n]
+            slide.placeholders[1].text = "\n".join(lines)
+            slide.notes_slide.notes_text_frame.text = " ".join(random.sample(filler, 2))
+    deck.save(DOCS + "board-deck.pptx")
+
+
+def contract_and_minutes():
+    random.seed(31)
+    parts = ["Definitions", "Scope of supply", "Orders", "Delivery", "Prices", "Payment", "Quality", "Warranty", "Confidentiality",
+             "Data protection", "Liability", "Insurance", "Termination", "General"]
+    filler = ["The Supplier shall perform the services with reasonable skill and care and in line with the applicable specification.",
+              "The Buyer shall give the Supplier the information it reasonably needs to meet its obligations.",
+              "Either party may ask for a review of this clause at the quarterly meeting.",
+              "Nothing in this clause limits rights that a party has under applicable law.",
+              "A change to this clause is valid only if both parties sign it.",
+              "The parties shall keep written records and make them available on request.",
+              "Any notice under this clause must be in writing and sent to the address in the schedule."]
+    facts = {(6, 4): "Late amounts carry interest at 4.5% per year above the base rate, counted from the due date.",
+             (8, 3): "The warranty period is 27 months from delivery.",
+             (13, 2): "Either party may end this agreement for convenience by giving 75 days written notice.",
+             (11, 5): "The total liability of each party is capped at 1.8 million euros in any contract year."}
+    flow = [Paragraph("Master supply agreement", STYLE["Title"])]
+    for i, part in enumerate(parts, 1):
+        flow.append(Paragraph("%d. %s" % (i, part), STYLE["Heading1"]))
+        for n in range(1, 10):
+            lines = random.sample(filler, 4)
+            if (i, n) in facts:
+                lines.insert(2, facts[i, n])
+            flow.append(Paragraph("%d.%d %s" % (i, n, random.choice(["General rule", "Procedure", "Exceptions", "Records", "Timing"])),
+                                  STYLE["Heading2"]))
+            flow.append(Paragraph(" ".join(lines), STYLE["Normal"]))
+    SimpleDocTemplate(DOCS + "supply-agreement.pdf").build(flow)
+    d = docx.Document()
+    d.add_heading("Project Harbor meeting minutes", 0)
+    people = ["Lena Ortiz", "Sam Whitfield", "Priya Nair", "Joao Costa", "Ruth Adler"]
+    day = datetime.date(2025, 1, 7)
+    filler = ["The team went through the open tickets and agreed on the order of work.",
+              "Testing continues on the staging system and results are shared each Friday.",
+              "The supplier sent new samples, which the design group will check.", "No change to the budget was requested.",
+              "Two questions from the client were answered during the call.",
+              "The group discussed the training plan and will come back to it."]
+    for k in range(44):
+        d.add_heading("Meeting %d, %s" % (k + 1, day.strftime("%d %B %Y")), 1)
+        d.add_heading("Discussion", 2)
+        for _ in range(4):
+            d.add_paragraph(" ".join(random.sample(filler, 4)))
+        d.add_heading("Actions", 2)
+        table = d.add_table(0, 3)
+        for _ in range(3):
+            cells = table.add_row().cells
+            cells[0].text = random.choice(["Update the ticket list", "Share test results", "Send samples", "Book the room"])
+            cells[1].text = random.choice(people)
+            cells[2].text = (day + datetime.timedelta(random.randint(3, 12))).isoformat()
+        if k == 17:
+            d.add_paragraph("Decision: the go-live date moves from 14 July to 8 September because the crane permit is late.")
+        if k == 29:
+            cells = table.add_row().cells
+            cells[0].text, cells[1].text, cells[2].text = "Renew the crane permit", "Joao Costa", "2025-08-11"
+        day += datetime.timedelta(7)
+    d.save(DOCS + "minutes.docx")
+
+
+def new_tasks():
+    source = open(textwrap.__file__).read()
+    right = "if self.drop_whitespace and chunks[-1].strip() == '' and lines:"
+    assert source.count(right) == 1
+    write("T/h_wrap/wrap/textfill.py", source.replace(right, "if self.drop_whitespace and chunks[-1].strip() == '':"))
+    random.seed(8)
+    t, log = datetime.datetime(2025, 9, 14, 2, 0), []
+    services = ["checkout", "catalog", "search", "profile", "mailer", "gateway"]
+    for _ in range(3600):
+        t += datetime.timedelta(seconds=random.randint(1, 4))
+        service = random.choice(services)
+        log.append("%s %-7s %s-%s %s" % (t.isoformat(), "INFO", service, random.choice("abc"), random.choice([
+            "probe ok in %dms" % random.randint(2, 40), "pulled image layer sha256:%08x" % random.getrandbits(32),
+            "request served status=200 ms=%d" % random.randint(4, 300), "cache refresh keys=%d" % random.randint(10, 900)])))
+    for i, text in ((3300, "WARN    search-b readiness probe failed: connection refused"),
+                    (2110, "ERROR   checkout-b process killed by kernel: out of memory (limit 512Mi, used 518Mi)"),
+                    (2400, "ERROR   checkout-a process killed by kernel: out of memory (limit 512Mi, used 516Mi)"),
+                    (2101, "WARN    checkout-b heap at 97% after loading promo table (48211 rows)"),
+                    (2395, "WARN    checkout-a heap at 96% after loading promo table (48211 rows)"),
+                    (1995, "NOTICE  deploy checkout 4.12.0 by release-bot: load promo table into memory at start"),
+                    (700, "WARN    mailer-c slow SMTP reply 2300ms")):
+        log.insert(i, log[i].split()[0] + " " + text)
+    write("T/h_events/cluster.log", "\n".join(log) + "\n")
+    shutil.copytree("T/session/lib", "T/h_fresh/lib", dirs_exist_ok=True)
+    for name in ("pool", "cors", "sql"):
+        write("T/h_%s/README.md" % name, "notes\n")
+    packed = glob.glob("pypdf-7.4.2*.tar.gz")
+    if packed:
+        with tarfile.open(packed[0]) as tar:
+            data = tar.extractfile(next(m for m in tar if m.name.endswith("GeoBase_NHNC1_Data_Model_UML_EN.pdf"))).read()
+        with open(folder("T/h_pdf") + "/data-model.pdf", "wb") as fh:
+            fh.write(data)
+    else:
+        print("skipped the real PDF task: pypdf source archive not found")
+
+
+def app_tasks():
+    folder("T/t_crm")
+    random.seed(11)
+    orders = [{"order_id": "SO-%d" % (7000 + i), "placed_at": "2025-08-%02dT%02d:15:00Z" % (random.randint(1, 28), random.randint(8, 19)),
+               "status": random.choice(["shipped", "shipped", "shipped", "packed", "refunded"]),
+               "customer": {"id": random.randint(100, 199), "country": random.choice(["DE", "FR", "NO", "ES"])},
+               "total_cents": random.randint(900, 90000), "currency": "EUR", "channel": "web", "coupon": None, "warehouse": "RTM-1"}
+              for i in range(110)]
+    write("T/t_api/bin/shop", "#!/usr/bin/env python3\nimport base64,zlib\n# client stub for the shop service. usage: bin/shop orders\n"
+          'print(zlib.decompress(base64.b64decode("%s")).decode())\n'
+          % base64.b64encode(zlib.compress(json.dumps(orders, indent=2).encode())).decode())
+    os.chmod("T/t_api/bin/shop", 0o755)
+    write("T/t_api/README.md", "`bin/shop orders` prints the August orders as JSON.\n")
+    won = [d for d in crm_server.DATA["deals"] if d["company_name"] == "Kestrel Labs" and d["stage"] == "won"]
+    refunds = [o for o in orders if o["status"] == "refunded" and o["customer"]["country"] == "NO"]
+    write("T/answers.json", json.dumps({"deal": max(won, key=lambda d: d["amount"]), "refunds": refunds}))
+    write("T/t_min/src/money.js", 'export function formatMoney(cents, currency) {\n  return new Intl.NumberFormat("de-DE", '
+          '{ style: "currency", currency }).format(cents / 100);\n}\n')
+    for name in ("cart", "invoice", "refund"):
+        write("T/t_min/src/%s.js" % name, 'import { formatMoney } from "./money.js";\n\nexport const %sLabel = '
+              "(x) => formatMoney(x.total, x.currency);\n" % name)
+    for name in ("header", "menu"):
+        write("T/t_min/src/%s.js" % name, 'export const %s = () => "x";\n' % name)
+
+    def bundle(k):
+        return "var " + ",".join("%s=function(%s){return %s*%d+%s}" % (
+            "".join(random.choices("abcdefghij", k=3)), *random.choices("nmtr", k=2), random.randint(2, 999), random.choice("nmtr"))
+            for _ in range(k)) + ";"
+    for name in ("app.4f2a.js", "vendor.9be1.js"):
+        write("T/t_min/dist/" + name, bundle(260) + 'function formatMoney(e,t){return new Intl.NumberFormat("de-DE",'
+              '{style:"currency",currency:t}).format(e/100)}' + bundle(260) + "\n")
+
+
+if __name__ == "__main__":
+    folder(DOCS)
+    converted_and_made_up()
+    slides()
+    contract_and_minutes()
+    shutil.copytree(DOCS, "T/longchat", dirs_exist_ok=True)
+    shutil.copytree("T/session", "T/longchat", dirs_exist_ok=True)
+    new_tasks()
+    app_tasks()
+    print("ready")

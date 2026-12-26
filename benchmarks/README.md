@@ -49,18 +49,40 @@ session reports a running total and the script added those up. The tables and fi
   expected points.
 - **Ten-question chat.** Two runs per side on Sonnet, four on Haiku. All answers had the expected point.
 - **App data.** Version 1.2 turns JSON records into a table with the same data. A question about 80 deals from a test MCP
-  server cost 38% less on Sonnet and 31% less on Haiku. The table took 73% fewer characters. JSON printed by a
-  command and searches that hit bundled files showed no clear change, because Claude mostly filtered the output itself.
+  server cost 38% less on Sonnet and 32% less on Haiku. The table took 73% fewer characters. JSON printed by a
+  command cost 12% more on Sonnet (-6% to +33%) and 26% less on Haiku (-40% to -9%). Claude mostly filtered that output itself, so
+  the table was rarely used. Searches that hit bundled files showed no clear change (+1% and +2%).
 - **Limits.** The author of this skill chose the tasks. The older tables in this folder were measured before versions 1.1 and 1.2.
+
+## Version 1.3
+
+`version-1.3.csv` holds 96 runs made after the error fixes in version 1.3, on the six log, search and app tasks those fixes touch.
+They check that the savings survived. They are not a new measure of the whole skill, and all of these tasks had been used before.
 
 ## Run it again
 
 It uses your Claude account: the original 60 runs cost $4.39. `BUDGET` in `bench.py` stops new runs at $13.50.
+Run these in a macOS or Linux shell.
 
 ```sh
 cd benchmarks
 npm i rxjs@7.8.2 express
-python build_tasks.py
-python bench.py sanity
-python bench.py 3 "" new-results.jsonl
+python3 build_tasks.py
+python3 bench.py sanity
+python3 bench.py 3 "" new-results.jsonl
 ```
+
+For the document, chat, new and app tasks, build their files and pick a set:
+
+```sh
+pip install python-docx openpyxl python-pptx reportlab pypdf
+pip download pypdf==7.4.2 --no-deps --no-binary :all:
+python3 build_more.py
+SET=documents MODEL=haiku python3 bench.py 6 "" documents.jsonl
+```
+
+The sets are `documents`, `calculations`, `mixed-chat`, `explain-chat`, `new` and `app`. Their questions and graders are in
+`more_tasks.py`. Those runs were first made with several separate scripts. They were joined into these files afterwards, and the
+task files they build were compared with the originals.
+
+`python3 tables.py` rebuilds the tables in the main README from the CSV files. A test fails if the two do not match.

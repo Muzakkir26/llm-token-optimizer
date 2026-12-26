@@ -6,3 +6,4 @@ benchmarks/sanity/
 benchmarks/node_modules/
 benchmarks/package*.json
 benchmarks/*.jsonl
+benchmarks/*.tar.gz

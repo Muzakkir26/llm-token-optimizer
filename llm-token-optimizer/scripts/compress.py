@@ -2,14 +2,15 @@
 """Compress text for use as model input. Compressed text goes to stdout, token
 counts and the percentage saved go to stderr.
 
-Level 1  whitespace, blank lines, repeated lines, code comments
-Level 2  level 1 + filler phrases, email signatures, legal disclaimers
+Level 1  whitespace, blank lines, repeated lines, code comments (not directives such as noqa)
+Level 2  level 1 + filler phrases, email closings, standard legal disclaimers
 Level 3  level 2 + keep only the highest-scoring sentences (loses content)
 
 Logs and command output (.log files, or --as log) have their own levels:
 Level 1  colour codes, blank lines, exact repeats
-Level 2  level 1 + runs of lines that differ only in numbers. Errors always stay
-Level 3  only errors and warnings with 2 lines around them, plus the start and end
+Level 2  level 1 + runs of lines that differ only in numbers. Lines that look like trouble stay
+Level 3  only lines that look like trouble, the lines around them and stack traces, plus the
+         start and end
 
 Quoted text, URLs, inline code, fenced code and email addresses pass through
 unchanged. Code and data files only ever get level 1, whatever level you ask for.
@@ -60,6 +61,17 @@ class Vault:
 
 # ---------- code comments ----------
 
+# Comments that tools act on. They change what the code does or how it is checked, so they stay.
+DIRECTIVE = re.compile(
+    r"(?:#|//+|/\*+)[!@#\s]*(?:type:|noqa|pragma|pylint|pyright|ruff|mypy|flake8|isort|fmt:|yapf|nosec|cython|distutils|"
+    r"go:|\+build|export\s|line\s|nolint|ts-|eslint|jshint|jslint|tslint|biome|prettier|istanbul|c8\s|v8\s|vite-|webpack|"
+    r"__PURE__|__NO_SIDE_EFFECTS__|jsx|flow|sourceMappingURL|<reference|<amd|nosonar|noinspection|clang-|iwyu|safety:|"
+    r"swiftlint|swift-|ktlint|detekt|phpcs|phpstan|psalm|stylelint|scalafmt|scalastyle|dart|ignore|language=|coverage|"
+    r"shellcheck|rubocop|frozen_string_literal|typed:|yamllint|yaml-language-server|syntax=|checkov|tflint|region|endregion)",
+    re.I)
+NESTED = {".rs", ".swift", ".kt", ".kts", ".scala", ".dart"}  # block comments can hold block comments
+MULTILINE = {".rs", ".php"}  # a plain string may run over several lines
+
 def strip_python(src, vault):
     """Drop comments using Python's own tokenizer. Multi-line strings are hidden."""
     opens = {getattr(tokenize, n) for n in ("FSTRING_START", "TSTRING_START") if hasattr(tokenize, n)}
@@ -86,7 +98,8 @@ def strip_python(src, vault):
                 continue
             elif tok.type == tokenize.STRING and "\n" in tok.string:
                 cuts.append((at(tok.start), at(tok.end), True))
-            elif tok.type == tokenize.COMMENT and not (tok.start[0] <= 2 and re.match(r"#!|#.*coding[:=]", tok.string)):
+            elif tok.type == tokenize.COMMENT and not DIRECTIVE.match(tok.string) and not (
+                    tok.start[0] <= 2 and re.match(r"#!|#.*coding[:=]", tok.string)):
                 cuts.append((at(tok.start), at(tok.end), False))
     except (tokenize.TokenError, SyntaxError):
         return None
@@ -123,10 +136,10 @@ def end_of_template(src, i):
     return i
 
 
-def end_of_string(src, i):
-    """Index just past the one-line string that opens at src[i]."""
+def end_of_string(src, i, multiline=False):
+    """Index just past the string that opens at src[i]. It ends with the line unless multiline."""
     quote, i = src[i], i + 1
-    while i < len(src) and src[i] != "\n":
+    while i < len(src) and (multiline or src[i] != "\n"):
         if src[i] == "\\":
             i += 2
         elif src[i] == quote:
@@ -136,7 +149,22 @@ def end_of_string(src, i):
     return i
 
 
+def end_of_comment(src, i, nested):
+    """Index just past the block comment that opens at src[i], or None if it never closes."""
+    depth = 0
+    for m in re.compile(r"/\*|\*/").finditer(src, i):
+        if m.group() == "/*":
+            depth += nested or not depth
+        else:
+            depth -= 1
+        if not depth:
+            return m.end()
+    return None
+
+
 def strip_c_like(src, ext, vault):
+    if ext == ".go" and re.search(r'(?m)^import "C"', src):
+        return None  # the comment above it is C code
     # Raw strings and heredocs need a real parser. Leave those files alone.
     if re.search(r'\bR"[^\s()\\]*\(|\br#*"|<<<|@"|@\$"|\$@"|#"', src):
         return None
@@ -154,16 +182,25 @@ def strip_c_like(src, ext, vault):
                 end = src.find("`", i + 1)
                 end = n if end < 0 else end + 1
             out.append(vault.hide(src[i:end]))
+        elif ch == "'" and ext == ".rs" and not RUST_CHAR.match(src, i):
+            end = i + 1  # a lifetime such as 'a
+            out.append(ch)
         elif ch in "'\"":
-            end = end_of_string(src, i)
+            end = end_of_string(src, i, ext in MULTILINE)
+            out.append(vault.hide(src[i:end]) if "\n" in src[i:end] else src[i:end])
+        elif ext in (".css", ".scss", ".less") and re.compile(r"url\(\s*[^'\"\s]").match(src, i):
+            end = src.find(")", i) + 1 or n
             out.append(src[i:end])
         elif src.startswith("/*", i):
-            end = src.find("*/", i + 2)
-            end = n if end < 0 else end + 2
-            out.append("\n" if "\n" in src[i:end] else " ")
+            end = end_of_comment(src, i, ext in NESTED)
+            if end is None:
+                return None  # misread, so do not drop the rest of the file
+            out.append(src[i:end] if DIRECTIVE.match(src, i) else "\n" if "\n" in src[i:end] else " ")
         elif src.startswith("//", i) and ext != ".css" and (i == 0 or src[i - 1] != ":"):
             end = src.find("\n", i)
             end = n if end < 0 else end
+            if DIRECTIVE.match(src, i):
+                out.append(src[i:end])
         elif ch == "/" and ext in JS_LIKE and starts_regex(out):
             m = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*").match(src, i)
             end = m.end() if m else i + 1
@@ -175,8 +212,19 @@ def strip_c_like(src, ext, vault):
     return "".join(out)
 
 
+RUST_CHAR = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[^}]*\}|.)|[^\\'\n])'")
+
+
 def starts_regex(out):
     before = "".join(out[-40:]).rstrip()
+    if before.endswith(")"):  # a regex after `if (...)`, a division after any other bracket
+        depth, k = 0, len(out)
+        while k and len(out) - k < 5000:
+            k -= 1
+            depth += {")": 1, "(": -1}.get(out[k], 0)
+            if not depth and out[k] == "(":
+                return bool(re.search(r"\b(?:if|while|for|with)\s*$", "".join(out[max(0, k - 10):k])))
+        return False
     return (not before or before[-1] in "(,=:[!&|?{};+-*%~^<>"
             or bool(re.search(r"\b(?:return|typeof|case|in|of|void|delete|throw|else|do)$", before)))
 
@@ -190,6 +238,8 @@ def strip_hash(src, ext):
     lines = src.split("\n")
     for n, line in enumerate(lines):
         if n == 0 and line.startswith("#!"):
+            continue
+        if DIRECTIVE.search(line):
             continue
         if line.lstrip().startswith("#"):
             lines[n] = ""
@@ -228,8 +278,16 @@ def compress_data(text, ext):
 # ---------- logs and command output ----------
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|[^\n]\x08")
-TROUBLE = re.compile(r"error|exception|fail|fatal|critical|panic|traceback|warn|denied|refused|"
-                     r"timed? ?out|killed|abort|assert|cannot|unable|not found|segfault|^E\s", re.I)
+SERIOUS = (r"error|exception|fail|fatal|critical|panic|traceback|killed|abort|assert|segfault|crash|out of memory|\boom\b|"
+           r"caused? ?by|\bcause:|^E\s|\b(?:ENOENT|EACCES|EPERM|EEXIST|EADDRINUSE|ECONN[A-Z]+|ETIMEDOUT|EPIPE|ENOSPC|ENOMEM|"
+           r"ENOTFOUND|EHOSTUNREACH|ERESOLVE|EMFILE|ELIFECYCLE)\b|\bHTTP\S*\s+5\d\d\b|\bstatus(?:[ _]?code)?[\"']?[=:\s]+5\d\d\b|"
+           r"\"\s5\d\d\b|\bexit(?:ed)?(?: with)?(?: code| status)?[=:\s]+[1-9]")
+SERIOUS_LINE = re.compile(SERIOUS, re.I)
+TROUBLE = re.compile(SERIOUS + r"|warn|denied|refused|rejected|timed? ?out|cannot|can't|could not|unable|not found|no such|"
+                     r"missing|invalid|undefined|unexpected|unresolved|unreachable|mismatch|conflict|corrupt|violat|deprecat|"
+                     r"skipp|\bexpected\b|\bactual\b", re.I)
+# Lines of a stack trace: Python, Java, JavaScript, C#, Rust and Go.
+FRAME = re.compile(r"\s*File \"|\s+at \S|\s*\d+: +0x|\s*\.\.\. \d+ more|\s+\S+\.\w+:\d+|\s*-->? \S+:\d+|\s*\d* \| |\s*[\^~]{2,}")
 STAMP = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?|\b\d\d:\d\d:\d\d(?:[.,]\d+)?\b")
 
 
@@ -241,7 +299,7 @@ def compress_log(text, level, notes):
         if level == 1:
             return line
         line = STAMP.sub("<t>", line)
-        if TROUBLE.search(line):
+        if TROUBLE.search(line) or FRAME.match(line):
             return line  # two errors with different numbers are different errors
         line = re.sub(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b", "#", line)  # hashes and ids
         return re.sub(r"\d+(?:[.,:]\d+)*", "#", re.sub(r"[#=>.\-\u2588\u2501 ]{4,}", " ", line))
@@ -265,8 +323,16 @@ def compress_log(text, level, notes):
         notes.append("repeated or similar lines hidden: %d" % hidden)
     if level == 3 and len(out) > 20:
         keep = set(range(3)) | set(range(len(out) - 10, len(out)))
+        serious = [bool(SERIOUS_LINE.search(line)) for line in out]
+        before = 8 if sum(serious) <= 8 else 2  # the cause is often a few lines before the error
         for n, line in enumerate(out):
-            if TROUBLE.search(line):
+            if serious[n]:
+                keep |= set(range(max(0, n - before), min(len(out), n + 3)))
+                end = n + 1
+                while end < len(out) and end - n < 60 and (FRAME.match(out[end]) or FRAME.match(out[end - 1])):
+                    end += 1
+                keep |= set(range(n, min(end + 1, len(out))))  # one more, for the message under the trace
+            elif TROUBLE.search(line):
                 keep |= set(range(max(0, n - 2), min(len(out), n + 3)))
         short, last = [], -1
         for n in sorted(keep):
@@ -394,10 +460,6 @@ RULES = [
     ("in today's fast-paced world,", ""),
     ("basically,", ""),
     ("of course,", ""),
-    ("very", ""),
-    ("really", ""),
-    ("extremely", ""),
-    ("incredibly", ""),
 ]
 
 _table = {" ".join(p.rstrip(",").split()): (r, p.endswith(",")) for p, r in RULES}
@@ -409,7 +471,6 @@ PHRASES = re.compile(
     r"(?P<phrase>%s)(?![\w(=\-/\\]|\.\w|'\w)(?P<comma>,?)" % _alternatives, re.I)
 
 QUANTITIES = {"many", "a few", "most"}
-INTENSIFIERS = {"very", "really", "extremely", "incredibly"}
 # Words that are safe to capitalise. Anything else could be a name such as npm.
 COMMON = set("""a an the this that these those it its we you they he she i there here if when while
 because although before after during until to for from in on at by of with without all any each every
@@ -446,15 +507,6 @@ def run_rules(text, deleting):
             return m.group()  # "will have the ability to"
         if new in QUANTITIES and re.match(r"\s+(?:the|this|that|these|those|my|our|your|his|her|its|their|them|us|it|you)\b", after, re.I):
             new += " of"
-        if phrase.lower() in INTENSIFIERS:
-            if re.search(r"(?:\b(?:not|never|no|nor|neither|without)|n't)(?:\s+\w+){0,3}$", before, re.I):
-                return m.group()  # "not a very good idea"
-            if comma or before.endswith(",") or re.match(r"\s*(?:[.!?;:)]|$)", after):
-                return m.group()  # "very, very", "yes, really."
-            if re.match(r"\s+(?:same|first|last|least|much|few|little|many|top|bottom|best|own|well)\b", after, re.I):
-                return m.group()  # "the very same", "very few"
-            if first_upper and re.match(r"\s+[A-Z]", after):
-                return m.group()  # "Very Large Telescope"
         if takes_comma:
             if not comma and not at_start:
                 return m.group()  # "of course" inside another phrase
@@ -500,10 +552,11 @@ def tidy(text):
 
 # ---------- level 2 boilerplate ----------
 
+COPYRIGHT = re.compile(r"\s*(?:(?:\u00a9|\(c\)|copyright)[^.!?]{0,80}[.,]?\s*)?all rights reserved[.!]?\s*$", re.I)
 DISCLAIMER = re.compile(
-    r"intended recipient|(?:e-?mail|message|communication)[^.]*\b(?:confidential|privileged)\b[^.]*"
+    r"\bnot (?:the|an) (?:named |intended )+(?:recipient|addressee)|(?:e-?mail|message|communication)[^.]*\b(?:confidential|privileged)\b[^.]*"
     r"\b(?:intended|addressee|solely|attachments?)\b|received this (?:e-?mail|message|communication) in error|"
-    r"consider the environment before printing|all rights reserved|"
+    r"consider the environment before printing|"
     r"^\s*(?:sent from my \w+|get outlook for \w+|unsubscribe\b[^.]{0,60}|"
     r"(?:to unsubscribe|click here to unsubscribe)\b.*|view (?:this email )?in (?:your )?browser)[.!]?\s*$",
     re.I | re.S)
@@ -532,31 +585,31 @@ def split_sentences(text):
     return [p for p in parts if p.strip()]
 
 
+def is_boilerplate(sentence):
+    """Standard wording only. A sentence that carries a number or an address is a fact."""
+    return bool(COPYRIGHT.match(sentence)
+                or (DISCLAIMER.search(sentence) or PLEASANTRY.match(sentence)) and not re.search(r"\d", sentence))
+
+
 def drop_boilerplate(text):
     """Work paragraph by paragraph, before blank lines go."""
     paras = []
     for para in re.split(r"\n[ \t]*\n", text):
-        if DISCLAIMER.search(para) or re.search(r"hesitate|feel free|hope|let (?:me|us) know|thank you|look forward", para, re.I):
+        if COPYRIGHT.match(para) or DISCLAIMER.search(para) or re.search(r"all rights reserved|hesitate|feel free|hope|let (?:me|us) know|thank you|look forward", para, re.I):
             kept = []
             for line_group in re.split(r"(?<=[.!?,:])\n", para):
                 sents = split_sentences(line_group)
-                keep = [s for s in sents if not DISCLAIMER.search(s)
-                        # A pleasantry that carries a number or a link is a fact.
-                        and not (PLEASANTRY.match(s) and not re.search(r"\d", s))]
+                keep = [s for s in sents if not is_boilerplate(s)]
                 if keep:
                     kept.append("".join(keep).rstrip())
             para = "\n".join(kept)
         if para.strip():
             paras.append(para)
     lines = "\n\n".join(paras).split("\n")
-    # Closing signature: keep the sender's name, drop the sign-off and contact block.
+    # Closing signature: drop the "Kind regards" line, keep the name and contact details.
     for i in range(len(lines) - 1, max(-1, len(lines) - 14), -1):
         if SIGN_OFF.match(lines[i]):
-            tail = [ln.strip() for ln in lines[i + 1:] if ln.strip()]
-            if len(tail) <= 7 and all(len(t) < 70 and not re.search(r"[.!?]$|^P\.?S\b|^[-*#>]|:\s", t)
-                                      or re.match(r"(?:tel|phone|mobile|cell|fax|email|web|t|m|e|p)\s*:", t, re.I)
-                                      for t in tail):
-                lines = lines[:i] + tail[:1]
+            del lines[i]
             break
     return "\n".join(lines)
 

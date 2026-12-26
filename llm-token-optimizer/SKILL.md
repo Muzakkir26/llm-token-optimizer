@@ -12,19 +12,20 @@ needs, skip the saving. It is never a reason to skip a test or a check.
 ## Scripts
 
 They are in this skill's `scripts` folder. Run them directly. Do not read their source or check `--help` first.
+On Windows, use `python` if `python3` is not found.
 
 | Need | Run |
 |---|---|
-| A fact from a Word, Excel, PowerPoint, PDF or Jupyter file | `python scripts/skim.py <file or folder> --find "word1\|word2"` |
-| Count, filter or add up rows of an Excel or CSV file | `python scripts/table.py <file> --where "Region=East" --sum Total --by Product` |
-| What a document, long file or folder holds | `python scripts/skim.py <file or folder>` |
+| A fact from a Word, Excel, PowerPoint, PDF or Jupyter file | `python3 scripts/skim.py <file or folder> --find "word1\|word2"` |
+| Count, filter or add up rows of an Excel or CSV file | `python3 scripts/table.py <file> --where "Region=East" --sum Total --by Product` |
+| What a document, long file or folder holds | `python3 scripts/skim.py <file or folder>` |
 | One part of it | add `--show <function, section or sheet>` or `--lines 40-90` |
-| Output over about 100 lines | `<command> 2>&1 \| python scripts/compress.py - --as log` |
-| JSON with many records, as a table with the same data | `<command> \| python scripts/tidy.py -` |
-| Shorter prose for a prompt or summary | `python scripts/compress.py <file or ->` ([levels](references/compress.md)) |
-| Token count and cost | `python scripts/count_tokens.py <file, folder or ->` |
-| Where this user's tokens went (Claude Code) | `python scripts/audit.py [--last 5]` |
-| Make this automatic (Claude Code), only if the user asks | `python scripts/hook.py --install` |
+| Output over about 100 lines | `<command> 2>&1 \| python3 scripts/compress.py - --as log` |
+| JSON with many records, as a table with the same data | `<command> \| python3 scripts/tidy.py -` |
+| Shorter prose for a prompt or summary | `python3 scripts/compress.py <file or ->` ([levels](references/compress.md)) |
+| Token count and cost | `python3 scripts/count_tokens.py <file, folder or ->` |
+| Where this user's tokens went (Claude Code) | `python3 scripts/audit.py [--last 5]` |
+| Make this automatic (Claude Code), only if the user asks | `python3 scripts/hook.py --install` |
 
 - `--find` is a regular expression. Put every fact you need into one search.
 - Line numbers in documents refer to the extracted text, so use `--lines`, not Read.

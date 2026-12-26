@@ -62,7 +62,7 @@ class Package:
         if self.zip.getinfo(name).file_size > MAX_PART:
             raise DocumentError("%s inside the file is too large" % name)
         data = self.zip.read(name)
-        if b"<!DOCTYPE" in data[:2000]:
+        if b"<!DOCTYPE" in data.replace(b"\0", b""):  # Office files never have one. UTF-16 has the zero bytes
             raise DocumentError("the file holds unexpected XML")
         try:
             return ElementTree.fromstring(data)

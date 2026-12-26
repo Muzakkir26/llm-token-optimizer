@@ -11,7 +11,7 @@ Works on .xlsx, .xlsm, .csv and .tsv. Conditions are = != > < >= <= and ~ (conta
 in any letter case. Several --where must all be true. Dates are written YYYY-MM-DD,
 and Date=2025-06 or Date=2025 means the whole month or year. "INV*" matches a start.
 Rows labelled Total or Subtotal are left out, and cells that are not numbers are
-reported, so a sum is never quietly wrong.
+reported, so a sum is never quietly wrong. Amounts in different currencies are not added up.
 """
 import argparse
 import csv
@@ -41,9 +41,22 @@ def number(cell):
         return None
 
 
-def show_number(value):
-    value = value.quantize(Decimal("0.01")) if value != value.to_integral_value() else value.to_integral_value()
-    return format(value, "f")
+def currency(cell):
+    m = re.search("[$\u20ac\u00a3\u00a5]", cell)
+    return m.group() if m else ""
+
+
+def show_number(value, average=False):
+    """At least two decimals, and more where two would hide something, such as 0.004."""
+    places = 2 if average and abs(value) >= 1 else 6 if abs(value) >= Decimal("0.001") else 12
+    try:
+        value = value.quantize(Decimal(1).scaleb(-places))
+    except InvalidOperation:
+        return str(value)  # too many digits to round
+    if value == value.to_integral_value():
+        return format(value.to_integral_value(), "f")
+    whole, _, part = format(value, "f").partition(".")
+    return "%s.%s" % (whole, part.rstrip("0").ljust(2, "0"))
 
 
 def sheets(path):
@@ -167,6 +180,16 @@ def main():
     if totals:
         print("left out: %d total or subtotal rows" % totals)
     if args.sum:
+        signs = sorted({currency(get(r, args.sum)) for _, r in body if number(get(r, args.sum)) is not None} - {""})
+        if len(signs) > 1:
+            print("NOT ADDED UP: %s mixes currencies (%s). Take one at a time, for example --where \"%s~%s\"" % (
+                args.sum, ", ".join(signs), args.sum, signs[0]))
+            return
+        for at_col, title in enumerate(names):
+            held = sorted({r[at_col].strip() for _, r in body if at_col < len(r)} - {""})
+            if title in ("currency", "currency code", "ccy", "curr") and len(held) > 1 and (args.by or "").lower() != title:
+                print("CAREFUL: these rows have several currencies (%s). Use --by %s or a --where for one of them" % (
+                    ", ".join(held[:6]), rows[at][1][at_col].strip()))
         lines, odd, everything = [], [], []
         for key, members in groups.items():
             values = []
@@ -180,7 +203,7 @@ def main():
             if values:
                 lines.append((sum(values), "%s%s = %s | rows %d | average %s | lowest %s | highest %s" % (
                     key + ": " if args.by else "", args.sum, show_number(sum(values)), len(values),
-                    show_number(sum(values) / len(values)), show_number(min(values)), show_number(max(values)))))
+                    show_number(sum(values) / len(values), True), show_number(min(values)), show_number(max(values)))))
         if args.by and everything:
             print("ALL GROUPS: %s = %s | rows %d" % (args.sum, show_number(sum(everything)), len(everything)))
         if not period:
