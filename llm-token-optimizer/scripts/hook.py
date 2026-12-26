@@ -16,8 +16,8 @@
 With no option it reads a hook event from stdin, which is how Claude Code runs it.
 If anything goes wrong it stays silent and the tool call proceeds as normal.
 
-Environment: TOKEN_SAVER_OFF=1 turns it off, TOKEN_SAVER_LINES (default 200) and
-TOKEN_SAVER_CHARS (default 8000) set the limits for files and command output.
+Environment: LLM_TOKEN_OPTIMIZER_OFF=1 turns it off, LLM_TOKEN_OPTIMIZER_LINES (default 200) and
+LLM_TOKEN_OPTIMIZER_CHARS (default 8000) set the limits for files and command output.
 """
 import argparse
 import hashlib
@@ -41,7 +41,7 @@ RULES = """Working rules for this session, to save tokens without losing quality
 - Edit in place. Do not reread a file after a successful edit.
 - Reply with the answer first and stop when it is covered. No step-by-step recap, and nothing the user already has.
 - Keep every test, check, warning and caveat that matters."""
-CACHE = os.path.join(os.path.expanduser("~"), ".cache", "token-saver")
+CACHE = os.path.join(os.path.expanduser("~"), ".cache", "llm-token-optimizer")
 SKIP_EXTS = {".pdf", ".ipynb", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 MAX_BYTES = 5_000_000
 # Commands whose output is a log. Anything else, such as a diff, is left alone.
@@ -104,12 +104,12 @@ def outline_for(event, path, how):
         shown, omitted = shown[:-1], omitted + 1
     body = "\n".join("%s%s %s" % ("  " * d, w, skim.clip(t, 140)) for d, w, t in shown)
     # A whole read must cost clearly more than the outline, or this saves nothing.
-    if lines <= limit("TOKEN_SAVER_LINES", 200) or tokens < 3 * count_tokens(body, True) or tokens < 1500:
+    if lines <= limit("LLM_TOKEN_OPTIMIZER_LINES", 200) or tokens < 3 * count_tokens(body, True) or tokens < 1500:
         return None
     if not first_time(event, path):
         return None
     clean_up()
-    return ("token-saver: %s has %d lines (about %d tokens), so here is its outline instead.\n%s\n%s\n%s%s"
+    return ("llm-token-optimizer: %s has %d lines (about %d tokens), so here is its outline instead.\n%s\n%s\n%s%s"
             % (path, lines, tokens, how, summary, body,
                "\n... %d entries omitted" % omitted if omitted else ""))
 
@@ -195,10 +195,10 @@ def outline_cats(event, command, stdout):
 
 def shrink_output(command, stdout):
     """Return the compressed output, or None if it should be left alone."""
-    if len(stdout) < limit("TOKEN_SAVER_CHARS", 8000) or not NOISY.search(command) or VERBATIM.search(command):
+    if len(stdout) < limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000) or not NOISY.search(command) or VERBATIM.search(command):
         return None
     short = compress_log(stdout, 2, [])
-    if len(short) > limit("TOKEN_SAVER_CHARS", 8000):
+    if len(short) > limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000):
         short = compress_log(stdout, 3, [])
     return short if len(short) < 0.7 * len(stdout) else None
 
@@ -231,7 +231,7 @@ def after_bash(event):
                        encoding="utf-8", errors="replace") as fh:
             fh.write(stdout)
         clean_up()
-    note = ("[token-saver: %d lines shortened to %d. Every error and warning line is still here. Full output: %s]\n"
+    note = ("[llm-token-optimizer: %d lines shortened to %d. Every error and warning line is still here. Full output: %s]\n"
             % (stdout.count("\n") + 1, short.count("\n") + 1, path))
     new["stdout"] = note + short
     return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
@@ -261,7 +261,7 @@ def session_start(event):
 
 def run_hook():
     try:
-        if os.environ.get("TOKEN_SAVER_OFF") == "1":
+        if os.environ.get("LLM_TOKEN_OPTIMIZER_OFF") == "1":
             return
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         kind = (event.get("hook_event_name"), event.get("tool_name"))
@@ -271,14 +271,15 @@ def run_hook():
         if result:
             print(json.dumps({"hookSpecificOutput": result}))
     except Exception as exc:  # a broken hook must never block work
-        if os.environ.get("TOKEN_SAVER_DEBUG"):
-            print("token-saver hook: %r" % exc, file=sys.stderr)
+        if os.environ.get("LLM_TOKEN_OPTIMIZER_DEBUG"):
+            print("llm-token-optimizer hook: %r" % exc, file=sys.stderr)
 
 
 # ---------- install ----------
 
 def is_ours(handler):
-    return bool(re.search(r"token-saver[^\"]*[/\\]hook\.py", str(handler.get("command", ""))))
+    # The second name is what early versions were called. Matching it lets an upgrade replace them.
+    return bool(re.search(r"(?:llm-token-optimizer|token-saver)[^\"]*[/\\]hook\.py", str(handler.get("command", ""))))
 
 
 def settings(project, install):
@@ -318,8 +319,8 @@ def settings(project, install):
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if install and os.path.exists(path):  # uninstalling keeps the copy from before the install
-        shutil.copy2(path, path + ".token-saver.bak")
-        print("Backup: %s.token-saver.bak" % path)
+        shutil.copy2(path, path + ".llm-token-optimizer.bak")
+        print("Backup: %s.llm-token-optimizer.bak" % path)
     target = os.path.realpath(path)
     with open(target + ".tmp", "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2, ensure_ascii=False)

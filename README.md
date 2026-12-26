@@ -1,7 +1,7 @@
 # LLM Token Optimizer
 
-This project holds one Claude skill, named `token-saver`. It cuts token use without lowering answer
-quality, and has working rules for the assistant and six scripts that need only Python 3.9 or later.
+A Claude skill that cuts token use without lowering answer quality. It has working rules for the
+assistant and six scripts that need only Python 3.9 or later.
 PDF files also need `pip install pypdf`.
 
 | Script | What it does |
@@ -47,15 +47,15 @@ A second, separate run of the same ten tasks, with four setups and three runs ea
 | **This skill, with its hook** | **$0.667** | **-12%** |
 | No skill | $0.761 | |
 | another skill | $0.765 | about the same |
-| An earlier token-saver skill, rules only | $0.780 | about the same |
+| An earlier rules-only skill | $0.780 | about the same |
 
 another skill shortens replies, and its author's tests measured reply length. This test measures the cost of
 whole tasks, where replies are a small part. Larger projects such as another skill were not tested.
 
 ## Install
 
-Upload `token-saver.skill` in the Skills settings of the Claude app, or copy the `token-saver`
-folder to `~/.claude/skills/` for Claude Code. Remove any older skill named `token-saver` first.
+Upload `llm-token-optimizer.skill` in the Skills settings of the Claude app, or copy the `llm-token-optimizer`
+folder to `~/.claude/skills/` for Claude Code. Remove other token-saving skills first, so that two do not run at once.
 
 For Claude Code, also turn on the automatic mode below. Claude does not always open a skill by itself, and the
 results above were measured with that mode on.
@@ -65,17 +65,17 @@ Install `tiktoken` for closer token counts. Without it the scripts use a charact
 ## Examples
 
 ```sh
-python token-saver/scripts/skim.py src/
-python token-saver/scripts/skim.py src/app.py --show main
-npm test 2>&1 | python token-saver/scripts/compress.py - --as log
-python token-saver/scripts/compress.py notes.txt --level 2
-python token-saver/scripts/count_tokens.py src/ --price 3
+python llm-token-optimizer/scripts/skim.py src/
+python llm-token-optimizer/scripts/skim.py src/app.py --show main
+npm test 2>&1 | python llm-token-optimizer/scripts/compress.py - --as log
+python llm-token-optimizer/scripts/compress.py notes.txt --level 2
+python llm-token-optimizer/scripts/count_tokens.py src/ --price 3
 ```
 
 ## Automatic mode for Claude Code
 
 ```sh
-python ~/.claude/skills/token-saver/scripts/hook.py --install
+python ~/.claude/skills/llm-token-optimizer/scripts/hook.py --install
 ```
 
 This adds three hooks to `~/.claude/settings.json` after making a backup. Use `--project` to change only
@@ -89,13 +89,16 @@ the current project, and `--uninstall` to remove them. Start a new session after
 
 Commands that exit with an error are not shortened. If the hook itself fails, the call goes ahead as
 normal. Files outside the project, and files covered by a deny or ask rule for Read, are left to Claude
-Code's own permission check. Set `TOKEN_SAVER_OFF=1` to turn it off, or `TOKEN_SAVER_LINES` and `TOKEN_SAVER_CHARS` to
-change the limits. Files the hook saves are kept in `~/.cache/token-saver` and removed after a week.
+Code's own permission check. Files the hook saves are kept in `~/.cache/llm-token-optimizer` and removed
+after a week.
+
+Environment settings: `LLM_TOKEN_OPTIMIZER_OFF=1` turns it off. `LLM_TOKEN_OPTIMIZER_LINES` and
+`LLM_TOKEN_OPTIMIZER_CHARS` change the two limits.
 
 ## See where tokens went
 
 ```sh
-python ~/.claude/skills/token-saver/scripts/audit.py --last 5
+python ~/.claude/skills/llm-token-optimizer/scripts/audit.py --last 5
 ```
 
 Run it in a project folder. It reads Claude Code's transcripts on your machine and sends nothing anywhere.
@@ -104,5 +107,9 @@ Run it in a project folder. It reads Claude Code's transcripts on your machine a
 
 ```sh
 python -m unittest discover tests
-rm -f token-saver.skill && zip -rX token-saver.skill token-saver -x '*__pycache__*'
+rm -f llm-token-optimizer.skill && zip -rX llm-token-optimizer.skill llm-token-optimizer -x '*__pycache__*'
 ```
+
+## License
+
+[MIT](LICENSE)

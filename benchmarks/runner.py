@@ -1,6 +1,6 @@
 """run_one(template_dir, prompts, arm) -> dict with cost, tokens, final texts and workdir."""
 import json, os, shutil, subprocess, tempfile, uuid
-HERE=os.path.dirname(os.path.abspath(__file__)); SKILL=os.path.join(os.path.dirname(HERE),"token-saver")
+HERE=os.path.dirname(os.path.abspath(__file__)); SKILL=os.path.join(os.path.dirname(HERE),"llm-token-optimizer")
 def prepare(template, arm):
     d=os.path.join(HERE,"runs",uuid.uuid4().hex[:10],"work"); shutil.copytree(template,d)
     g=lambda *a: subprocess.run(["git","-c","user.name=x","-c","user.email=x@x",*a],cwd=d,capture_output=True)
@@ -9,8 +9,8 @@ def prepare(template, arm):
     if arm not in("with","without"):  # any other setup is a CLAUDE.md file in setups/
         open(d+"/.git/info/exclude","a").write("CLAUDE.md\n"); shutil.copy(HERE+"/setups/"+arm+".md",d+"/CLAUDE.md")
     if arm=="with":
-        shutil.copytree(SKILL,d+"/.claude/skills/token-saver",ignore=shutil.ignore_patterns("__pycache__"))
-        subprocess.run(["python3",".claude/skills/token-saver/scripts/hook.py","--install","--project"],cwd=d,capture_output=True,check=True)
+        shutil.copytree(SKILL,d+"/.claude/skills/llm-token-optimizer",ignore=shutil.ignore_patterns("__pycache__"))
+        subprocess.run(["python3",".claude/skills/llm-token-optimizer/scripts/hook.py","--install","--project"],cwd=d,capture_output=True,check=True)
     return d
 def run_one(template, prompts, arm, model="sonnet", cap="0.8"):
     d=prepare(template,arm); out=dict(arm=arm,dir=d,cost=0,turns=0,output=0,cached=0,written=0,fresh=0,texts=[],hook=0,skill=0); sid=None
@@ -26,6 +26,6 @@ def run_one(template, prompts, arm, model="sonnet", cap="0.8"):
         out["texts"].append(e.get("result") or ""); out["err"]=e.get("is_error")
         for x in rows:
             for b in (x.get("message") or {}).get("content") or []:
-                if isinstance(b,dict) and b.get("type")=="tool_result" and "token-saver: " in str(b.get("content")): out["hook"]+=1
+                if isinstance(b,dict) and b.get("type")=="tool_result" and "llm-token-optimizer: " in str(b.get("content")): out["hook"]+=1
                 if isinstance(b,dict) and b.get("type")=="tool_use" and b["name"]=="Skill": out["skill"]+=1
     return out

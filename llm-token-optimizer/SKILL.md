@@ -1,9 +1,10 @@
 ---
-name: token-saver
+name: llm-token-optimizer
 description: Cuts input and output tokens without lowering answer quality. Use it to open any Word (.docx), Excel (.xlsx), PowerPoint (.pptx), PDF or Jupyter file, by outline first. Use it whenever the user mentions tokens, usage, limits, cost or their Claude bill, asks where their tokens went or how many tokens something is, or wants a task done cheaply, briefly or with low token use. Also use it for long files, long logs, large folders and long chats.
+license: MIT
 ---
 
-# Token saver
+# LLM Token Optimizer
 
 Get the same answer with fewer tokens. If a saving would drop a fact, a warning
 or a step the user needs, skip the saving.
@@ -25,7 +26,7 @@ Run them by path from this skill's folder. Do not read their source. `--help` li
 | The user asks for this to happen automatically (Claude Code) | `python scripts/hook.py --install [--project]` |
 
 Only install the hook when the user asks, because it edits their settings file. If a message starting
-with `token-saver:` replaces a file, read the ranges you need, or repeat the Read to get the whole file.
+with `llm-token-optimizer:` replaces a file, read the ranges you need, or repeat the Read to get the whole file.
 
 Document line numbers refer to the extracted text, so use `--lines`, not Read. PDF needs `pip install pypdf`
 or `pdftotext`: ask before installing. Pictures, charts and scanned pages have no text. If the answer may be in

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SKILL = os.path.join(os.path.dirname(HERE), "token-saver")
+SKILL = os.path.join(os.path.dirname(HERE), "llm-token-optimizer")
 SCRIPTS = os.path.join(SKILL, "scripts")
 sys.path.insert(0, SCRIPTS)
 sys.dont_write_bytecode = True
@@ -176,7 +176,7 @@ class Skim(unittest.TestCase):
 
     def test_folder_map(self):
         out = run("skim.py", SKILL).stdout
-        self.assertIn("8 files", out)
+        self.assertIn("9 files", out)
         self.assertIn("count_tokens.py | ", out)
         self.assertIn("get_encoder", out)
 
@@ -189,7 +189,7 @@ class Hook(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = tmp.name
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("TOKEN_SAVER", "CLAUDE"))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("LLM_TOKEN_OPTIMIZER", "CLAUDE"))}
         self.env.update(HOME=self.home, USERPROFILE=self.home)
         self.big = os.path.join(self.home, "big.py")
         with open(self.big, "w") as fh:
@@ -238,7 +238,7 @@ class Hook(unittest.TestCase):
         self.assertIsNone(self.send(self.read(offset=1, limit=50)))
         self.assertIsNone(self.send(self.read(file_path="/no/such/file.py")))
         self.assertIsNone(self.send(self.read(file_path=os.path.join(HERE, "samples", "wordy.txt"))))
-        self.assertIsNone(self.send(self.read(), TOKEN_SAVER_OFF="1"))
+        self.assertIsNone(self.send(self.read(), LLM_TOKEN_OPTIMIZER_OFF="1"))
         self.assertIsNone(self.send("not json"))
 
     LOG = "".join("compile unit %d in %d ms\n" % (i, i * 3) for i in range(900)) + "ERROR widget 7 missing\n"
@@ -274,7 +274,7 @@ class Hook(unittest.TestCase):
         for n, command in enumerate(("cat big.py", "cd sub; ls; cat ../big.py && echo ok", "cat 'big.py'; make")):
             event = dict(self.bash(command, "before\n" + text + "after"), cwd=self.home, session_id="c%d" % n)
             out = self.send(event)["updatedToolOutput"]["stdout"]
-            self.assertTrue(out.startswith("before\n[token-saver:") and out.endswith("after"), out[-80:])
+            self.assertTrue(out.startswith("before\n[llm-token-optimizer:") and out.endswith("after"), out[-80:])
             self.assertIn("L1-7 def f0(x)", out)
             self.assertNotIn("a = x + 1", out)
             self.assertIsNone(self.send(event))  # the second cat shows the file
@@ -299,6 +299,18 @@ class Hook(unittest.TestCase):
         self.assertLess(len(out), 8500)
         lines = [ln for ln in out.split("\n") if ln.startswith("L")]
         self.assertIn("%d entries omitted" % (90 - len(lines)), out)
+
+    def test_install_replaces_an_early_version(self):
+        path = os.path.join(self.home, ".claude", "settings.json")
+        os.makedirs(os.path.dirname(path))
+        old = {"matcher": "Read", "hooks": [{"type": "command", "command": '"python3" "/x/token-saver/scripts/hook.py"'}]}
+        with open(path, "w") as fh:
+            json.dump({"hooks": {"PreToolUse": [old]}}, fh)
+        run("hook.py", "--install", env=self.env)
+        with open(path) as fh:
+            groups = json.load(fh)["hooks"]["PreToolUse"]
+        self.assertEqual(len(groups), 1)
+        self.assertNotIn("/x/", groups[0]["hooks"][0]["command"])
 
     def test_install_follows_the_config_folder(self):
         folder = os.path.join(self.home, "elsewhere")
