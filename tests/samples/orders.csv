@@ -1,0 +1,7 @@
+order_id,customer,region,amount,placed_on
+1001,"Webb, Marcus",EMEA,1240.50,2025-03-01
+1002,Elena Ortiz,AMER,89.99,2025-03-01
+1003,Priya Nair,APAC,560.00,2025-03-02
+1004,"Note:
+two lines",EMEA,12.00,2025-03-03
+1005,Sam Okafor,AMER,310.25,2025-03-04

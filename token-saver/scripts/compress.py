@@ -1,0 +1,688 @@
+#!/usr/bin/env python3
+"""Compress text for use as model input. Compressed text goes to stdout, token
+counts and the percentage saved go to stderr.
+
+Level 1  whitespace, blank lines, repeated lines, code comments
+Level 2  level 1 + filler phrases, email signatures, legal disclaimers
+Level 3  level 2 + keep only the highest-scoring sentences (loses content)
+
+Quoted text, URLs, inline code, fenced code and email addresses pass through
+unchanged. Code and data files only ever get level 1, whatever level you ask for.
+Compressed code is for reading. Do not write it back over the source.
+"""
+import argparse
+import io
+import math
+import os
+import re
+import sys
+import tokenize
+from collections import Counter
+
+sys.dont_write_bytecode = True
+from count_tokens import DATA_EXTS, count_tokens, method_note, read_text  # noqa: E402
+
+EDIT = "\x00@\x00"  # marks where a phrase was changed, removed by tidy()
+
+C_COMMENTS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".java", ".go", ".c", ".h",
+              ".cc", ".cpp", ".hpp", ".cs", ".swift", ".kt", ".kts", ".scala", ".dart",
+              ".rs", ".php", ".css", ".scss", ".less"}
+JS_LIKE = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}
+HASH_COMMENTS = {".sh", ".bash", ".zsh", ".rb", ".r", ".yaml", ".yml", ".toml"}
+CODE = C_COMMENTS | HASH_COMMENTS | {".py", ".pyi", ".sql", ".html", ".xml", ".vue",
+                                     ".svelte", ".lua", ".pl", ".ini"}
+
+
+class Vault:
+    """Swaps protected text for placeholders and puts it back at the end."""
+
+    def __init__(self):
+        self.items = []
+
+    def hide(self, text):
+        self.items.append(text)
+        return "\x00%d\x00" % (len(self.items) - 1)
+
+    def hide_all(self, pattern, text, flags=0):
+        return re.sub(pattern, lambda m: self.hide(m.group()), text, flags=flags)
+
+    def restore(self, text):
+        while re.search(r"\x00\d+\x00", text):
+            text = re.sub(r"\x00(\d+)\x00", lambda m: self.items[int(m.group(1))], text)
+        return text
+
+
+# ---------- code comments ----------
+
+def strip_python(src, vault):
+    """Drop comments using Python's own tokenizer. Multi-line strings are hidden."""
+    opens = {getattr(tokenize, n) for n in ("FSTRING_START", "TSTRING_START") if hasattr(tokenize, n)}
+    closes = {getattr(tokenize, n) for n in ("FSTRING_END", "TSTRING_END") if hasattr(tokenize, n)}
+    starts, pos = [], 0
+    for line in src.splitlines(keepends=True):
+        starts.append(pos)
+        pos += len(line)
+    starts.append(pos)
+
+    def at(rowcol):
+        return starts[rowcol[0] - 1] + rowcol[1]
+
+    cuts, stack = [], []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type in opens:
+                stack.append(at(tok.start))
+            elif tok.type in closes:
+                begin = stack.pop()
+                if not stack and "\n" in src[begin:at(tok.end)]:
+                    cuts.append((begin, at(tok.end), True))
+            elif stack:
+                continue
+            elif tok.type == tokenize.STRING and "\n" in tok.string:
+                cuts.append((at(tok.start), at(tok.end), True))
+            elif tok.type == tokenize.COMMENT and not (tok.start[0] <= 2 and re.match(r"#!|#.*coding[:=]", tok.string)):
+                cuts.append((at(tok.start), at(tok.end), False))
+    except (tokenize.TokenError, SyntaxError):
+        return None
+    out, pos = [], 0
+    for begin, end, keep in cuts:
+        out.append(src[pos:begin])
+        if keep:
+            out.append(vault.hide(src[begin:end]))
+        pos = end
+    return "".join(out) + src[pos:]
+
+
+def end_of_template(src, i):
+    """Index just past the JS template literal that opens at src[i]."""
+    i += 1
+    while i < len(src):
+        if src[i] == "\\":
+            i += 2
+        elif src[i] == "`":
+            return i + 1
+        elif src.startswith("${", i):
+            depth, i = 1, i + 2
+            while i < len(src) and depth:
+                if src[i] == "`":
+                    i = end_of_template(src, i)
+                    continue
+                if src[i] in "'\"":
+                    i = end_of_string(src, i)
+                    continue
+                depth += {"{": 1, "}": -1}.get(src[i], 0)
+                i += 1
+        else:
+            i += 1
+    return i
+
+
+def end_of_string(src, i):
+    """Index just past the one-line string that opens at src[i]."""
+    quote, i = src[i], i + 1
+    while i < len(src) and src[i] != "\n":
+        if src[i] == "\\":
+            i += 2
+        elif src[i] == quote:
+            return i + 1
+        else:
+            i += 1
+    return i
+
+
+def strip_c_like(src, ext, vault):
+    # Raw strings and heredocs need a real parser. Leave those files alone.
+    if re.search(r'\bR"[^\s()\\]*\(|\br#*"|<<<|@"|@\$"|\$@"|#"', src):
+        return None
+    out, i, n = [], 0, len(src)
+    while i < n:
+        ch = src[i]
+        if src.startswith('"""', i):
+            end = src.find('"""', i + 3)
+            end = n if end < 0 else end + 3
+            out.append(vault.hide(src[i:end]))
+        elif ch == "`":
+            if ext in JS_LIKE:
+                end = end_of_template(src, i)
+            else:
+                end = src.find("`", i + 1)
+                end = n if end < 0 else end + 1
+            out.append(vault.hide(src[i:end]))
+        elif ch in "'\"":
+            end = end_of_string(src, i)
+            out.append(src[i:end])
+        elif src.startswith("/*", i):
+            end = src.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.append("\n" if "\n" in src[i:end] else " ")
+        elif src.startswith("//", i) and ext != ".css" and (i == 0 or src[i - 1] != ":"):
+            end = src.find("\n", i)
+            end = n if end < 0 else end
+        elif ch == "/" and ext in JS_LIKE and starts_regex(out):
+            m = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*").match(src, i)
+            end = m.end() if m else i + 1
+            out.append(src[i:end])
+        else:
+            end = i + 1
+            out.append(ch)
+        i = end
+    return "".join(out)
+
+
+def starts_regex(out):
+    before = "".join(out[-40:]).rstrip()
+    return (not before or before[-1] in "(,=:[!&|?{};+-*%~^<>"
+            or bool(re.search(r"\b(?:return|typeof|case|in|of|void|delete|throw|else|do)$", before)))
+
+
+def strip_hash(src, ext):
+    # Heredocs and YAML block scalars can hold lines that only look like comments.
+    if "<<" in src or '"""' in src or "'''" in src or "=begin" in src:
+        return None
+    if ext in (".yaml", ".yml") and re.search(r"(?m)[|>][+-]?\d?[ \t]*$", src):
+        return None
+    lines = src.split("\n")
+    for n, line in enumerate(lines):
+        if n == 0 and line.startswith("#!"):
+            continue
+        if line.lstrip().startswith("#"):
+            lines[n] = ""
+            continue
+        # Only cut a trailing comment when no quote could be hiding the '#'.
+        m = re.search(r"\s#\s", line)
+        if m and not re.search(r"['\"`]", line):
+            lines[n] = line[:m.start()]
+    return "\n".join(lines)
+
+
+def compress_code(src, ext, notes):
+    vault, stripped = Vault(), None
+    if ext in (".py", ".pyi"):
+        stripped = strip_python(src, vault)
+    elif ext in C_COMMENTS:
+        stripped = strip_c_like(src, ext, vault)
+    elif ext in HASH_COMMENTS:
+        stripped = strip_hash(src, ext)
+    if stripped is None:
+        # Without a safe parse, blank lines may sit inside strings. Change nothing.
+        notes.append("comments kept: cannot strip them safely from this file")
+        return src
+    lines = [ln.rstrip() for ln in stripped.split("\n")]
+    return vault.restore("\n".join(ln for ln in lines if ln))
+
+
+def compress_data(text, ext):
+    if ext == ".json":  # whitespace outside strings has no meaning in JSON
+        return re.sub(r'("(?:\\.|[^"\\])*")|\s+', lambda m: m.group(1) or "", text)
+    if ext in (".csv", ".tsv") and text.count('"') % 2:
+        return text
+    return re.sub(r'("(?:""|[^"])*")|\n\s*\n', lambda m: m.group(1) or "\n", text).strip("\n")
+
+
+# ---------- level 2 rules ----------
+
+# (phrase, replacement). A space matches any run of whitespace. Phrases that end
+# in ',' also match without the comma. Every rule must keep the meaning: no
+# hedges (may, might, I think) and no words that flip under "not".
+RULES = [
+    # wordy connectors
+    ("in order to", "to"),
+    ("in order for", "for"),
+    ("so as to", "to"),
+    ("due to the fact that", "because"),
+    ("owing to the fact that", "because"),
+    ("in light of the fact that", "because"),
+    ("in view of the fact that", "because"),
+    ("for the reason that", "because"),
+    ("because of the fact that", "because"),
+    ("given the fact that", "given that"),
+    ("in spite of the fact that", "although"),
+    ("despite the fact that", "although"),
+    ("in the event that", "if"),
+    ("under circumstances in which", "when"),
+    ("until such time as", "until"),
+    ("at this point in time", "now"),
+    ("at the present time", "now"),
+    ("at that point in time", "then"),
+    ("in the near future", "soon"),
+    ("during the course of", "during"),
+    ("in the process of", ""),
+    ("prior to", "before"),
+    ("subsequent to", "after"),
+    ("for the purpose of", "for"),
+    ("for the purposes of", "for"),
+    ("with regard to", "about"),
+    ("with regards to", "about"),
+    ("in regard to", "about"),
+    ("pertaining to", "about"),
+    ("with the exception of", "except"),
+    ("in close proximity to", "near"),
+    ("in the vicinity of", "near"),
+    ("by means of", "by"),
+    ("in addition to this,", "also,"),
+    ("regardless of whether or not", "regardless of whether"),
+    # quantities and time
+    ("a large number of", "many"),
+    ("a significant number of", "many"),
+    ("a small number of", "a few"),
+    ("the majority of", "most"),
+    ("on a daily basis", "daily"),
+    ("on a weekly basis", "weekly"),
+    ("on a monthly basis", "monthly"),
+    ("on a regular basis", "regularly"),
+    ("in a timely manner", "promptly"),
+    ("each and every", "every"),
+    ("first and foremost,", "first,"),
+    # weak verbs
+    ("has the ability to", "can"),
+    ("have the ability to", "can"),
+    ("is able to", "can"),
+    ("are able to", "can"),
+    ("make use of", "use"),
+    ("makes use of", "uses"),
+    ("making use of", "using"),
+    ("utilize", "use"),
+    ("utilizes", "uses"),
+    ("utilized", "used"),
+    ("utilizing", "using"),
+    ("take into consideration", "consider"),
+    ("takes into consideration", "considers"),
+    ("take into account", "consider"),
+    ("made a decision to", "decided to"),
+    ("make a decision to", "decide to"),
+    ("come to the conclusion that", "conclude that"),
+    ("came to the conclusion that", "concluded that"),
+    ("is in need of", "needs"),
+    ("are in need of", "need"),
+    # redundant pairs
+    ("absolutely essential", "essential"),
+    ("completely eliminate", "eliminate"),
+    ("end result", "result"),
+    ("final outcome", "outcome"),
+    ("past history", "history"),
+    ("future plans", "plans"),
+    ("advance planning", "planning"),
+    ("basic fundamentals", "fundamentals"),
+    # filler, deleted
+    ("it is important to note that", ""),
+    ("it is important to remember that", ""),
+    ("it is important to mention that", ""),
+    ("it is worth noting that", ""),
+    ("it is worth mentioning that", ""),
+    ("it's worth noting that", ""),
+    ("it's important to note that", ""),
+    ("it should be noted that", ""),
+    ("it should be mentioned that", ""),
+    ("it goes without saying that", ""),
+    ("please note that", ""),
+    ("please be advised that", ""),
+    ("please be aware that", ""),
+    ("i would like to point out that", ""),
+    ("i just wanted to let you know that", ""),
+    ("i am writing to inform you that", ""),
+    ("i wanted to let you know that", ""),
+    ("we would like to inform you that", ""),
+    ("as you may already know,", ""),
+    ("as you may know,", ""),
+    ("as you are probably aware,", ""),
+    ("as previously mentioned,", ""),
+    ("as mentioned previously,", ""),
+    ("as i mentioned earlier,", ""),
+    ("as a matter of fact,", ""),
+    ("needless to say,", ""),
+    ("when all is said and done,", ""),
+    ("in today's fast-paced world,", ""),
+    ("basically,", ""),
+    ("of course,", ""),
+    ("very", ""),
+    ("really", ""),
+    ("extremely", ""),
+    ("incredibly", ""),
+]
+
+_table = {" ".join(p.rstrip(",").split()): (r, p.endswith(",")) for p, r in RULES}
+_alternatives = "|".join(re.escape(p).replace(r"\ ", r"\s+")
+                         for p in sorted(_table, key=len, reverse=True))
+PHRASES = re.compile(
+    # Not part of a longer name, path, call or hyphenated word, and not negated.
+    r"(?:(?P<lead>,[ \t]*)|(?<![\w.\-/\\$@#])(?<!\bnot\s)(?<!n't\s))"
+    r"(?P<phrase>%s)(?![\w(=\-/\\]|\.\w|'\w)(?P<comma>,?)" % _alternatives, re.I)
+
+QUANTITIES = {"many", "a few", "most"}
+INTENSIFIERS = {"very", "really", "extremely", "incredibly"}
+# Words that are safe to capitalise. Anything else could be a name such as npm.
+COMMON = set("""a an the this that these those it its we you they he she i there here if when while
+because although before after during until to for from in on at by of with without all any each every
+some many most few no not our your their my his her what which who how why where now then also soon
+first next can may must should will would could do does did is are was were has have had as and or but
+so both only use please let near about except since once decide consider""".split())
+
+
+def apply_phrases(text):
+    """Deletions run first: they can expose a wordy phrase at a sentence start."""
+    for deleting in (True, False, True):
+        text = run_rules(text, deleting)
+    return text
+
+
+def run_rules(text, deleting):
+    def swap(m):
+        phrase = " ".join(m.group("phrase").split())
+        new, takes_comma = _table[phrase.lower()]
+        if deleting != (new == ""):
+            return m.group()
+        lead, comma = m.group("lead") or "", m.group("comma")
+        before = text[:m.start("phrase")].rstrip(" \t")
+        at_start = not before or before[-1] in ".!?:\n" or bool(re.search(r"(?m)^\s*(?:[-*+>]|\d+[.)])$", before))
+        # Capitals in mid-sentence, or in a run of capitalised words, suggest a name.
+        first_upper = phrase[0].isupper() and phrase != phrase.lower().replace("i ", "I ")
+        if first_upper and not at_start:
+            return m.group()
+        after = text[m.end():]
+        if phrase.lower() == "in the process of" and not re.search(r"(?:\b(?:am|is|are|was|were|be|been)|'(?:m|s|re))$", before, re.I):
+            return m.group()  # "errors in the process of hiring"
+        if phrase.lower() == "have the ability to" and re.search(
+                r"\b(?:to|not|may|might|must|will|would|should|could|can|do|does|did)$|n't$", before, re.I):
+            return m.group()  # "will have the ability to"
+        if new in QUANTITIES and re.match(r"\s+(?:the|this|that|these|those|my|our|your|his|her|its|their|them|us|it|you)\b", after, re.I):
+            new += " of"
+        if phrase.lower() in INTENSIFIERS:
+            if re.search(r"(?:\b(?:not|never|no|nor|neither|without)|n't)(?:\s+\w+){0,3}$", before, re.I):
+                return m.group()  # "not a very good idea"
+            if comma or before.endswith(",") or re.match(r"\s*(?:[.!?;:)]|$)", after):
+                return m.group()  # "very, very", "yes, really."
+            if re.match(r"\s+(?:same|first|last|least|much|few|little|many|top|bottom|best|own|well)\b", after, re.I):
+                return m.group()  # "the very same", "very few"
+            if first_upper and re.match(r"\s+[A-Z]", after):
+                return m.group()  # "Very Large Telescope"
+        if takes_comma:
+            if not comma and not at_start:
+                return m.group()  # "of course" inside another phrase
+            if new:
+                comma = ","
+            elif comma:
+                if not lead and not at_start:
+                    return m.group()  # "matter of course, ..."
+                comma, lead = "", ""  # ", of course," is one parenthetical
+        elif not new and at_start:
+            comma = ""  # "Please note that, ..."
+        if new and at_start and first_upper:
+            new = new[0].upper() + new[1:]
+        cap = "^" if at_start and first_upper and not new else ""
+        return lead + EDIT + cap + new + comma
+
+    return tidy(PHRASES.sub(swap, text))
+
+
+def tidy(text):
+    mark = re.escape(EDIT)
+    text = re.sub(r"(%s\^?)[ \t]+" % mark, r"\1", text)
+    text = re.sub(r"(?<=\w)(?=%s\w)" % mark, " ", text)
+
+    def article(m):
+        word = m.group(3).lower()
+        vowel = word[0] in "aeiou" and not re.match(r"uni|us[eu]|eu|one\b|once\b|uti", word)
+        vowel = vowel or bool(re.match(r"hour|honest|honou?r|heir", word))
+        return m.group(1) + ("n" if vowel else "") + m.group(2) + EDIT + m.group(3)
+
+    text = re.sub(r"\b([Aa])n?(\s+)%s([A-Za-z]+)" % mark, article, text)
+
+    def capital(m):
+        word = m.group(1)
+        return word.capitalize() if word in COMMON else word
+
+    text = re.sub(mark + r"\^([a-z]+)\b", capital, text)
+    text = re.sub(mark + r"\^?", "", text)
+    text = re.sub(r"[ \t]+([,.;:!?])(?=\s|$)", r"\1", text)
+    text = re.sub(r"(?m)(?<=\S)[ \t]{2,}", " ", text)
+    return re.sub(r"[ \t]+$", "", text, flags=re.M)
+
+
+# ---------- level 2 boilerplate ----------
+
+DISCLAIMER = re.compile(
+    r"intended recipient|(?:e-?mail|message|communication)[^.]*\b(?:confidential|privileged)\b[^.]*"
+    r"\b(?:intended|addressee|solely|attachments?)\b|received this (?:e-?mail|message|communication) in error|"
+    r"consider the environment before printing|all rights reserved|"
+    r"^\s*(?:sent from my \w+|get outlook for \w+|unsubscribe\b[^.]{0,60}|"
+    r"(?:to unsubscribe|click here to unsubscribe)\b.*|view (?:this email )?in (?:your )?browser)[.!]?\s*$",
+    re.I | re.S)
+PLEASANTRY = re.compile(
+    r"^\s*(?:i hope (?:this|that|you|all)[^.!?]{0,60}(?:well|finds you[^.!?]*)|"
+    r"(?:please )?(?:do not|don't) hesitate to (?:contact|reach out to|ask|call|email) ?(?:me|us)?(?: (?:if|with|should)[^.!?]*)?|"
+    r"(?:please )?feel free to (?:contact|reach out to|ask) ?(?:me|us)?(?: (?:if|with|should)[^.!?]*)?|"
+    r"(?:please )?let (?:me|us) know if you have any (?:further |other |additional )?questions[^.!?]{0,30}|"
+    r"(?:if you have any (?:further |other )?questions,? )(?:please )?(?:do not hesitate|don't hesitate|feel free) to (?:contact|reach out to|ask|call|email) ?(?:me|us)?|"
+    r"thank you (?:very much |so much )?(?:in advance )?for your (?:time|attention|patience|consideration|understanding)[^.!?]{0,40}|"
+    r"(?:i|we) look forward to hearing from you[^.!?]{0,20})[.!]?\s*$", re.I)
+SIGN_OFF = re.compile(
+    r"\s*(?:--|(?:(?:best|kind|warm|many)\s+)?(?:regards|wishes|thanks)|best|sincerely(?: yours)?|"
+    r"yours (?:sincerely|truly|faithfully)|cheers|thank you|respectfully),?\s*$", re.I)
+ABBREV = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|No|Fig|Inc|Ltd|Co|Corp|approx|al"
+                    r"|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)|\b[A-Z])\.$")
+
+
+def split_sentences(text):
+    parts, last = [], 0
+    for m in re.finditer(r"(?<=[.!?])[)\]]*\s+(?=[\"'(\[]?[A-Z0-9\x00])", text):
+        if not ABBREV.search(text[last:m.start() + 1].rstrip()):
+            parts.append(text[last:m.end()])
+            last = m.end()
+    parts.append(text[last:])
+    return [p for p in parts if p.strip()]
+
+
+def drop_boilerplate(text):
+    """Work paragraph by paragraph, before blank lines go."""
+    paras = []
+    for para in re.split(r"\n[ \t]*\n", text):
+        if DISCLAIMER.search(para) or re.search(r"hesitate|feel free|hope|let (?:me|us) know|thank you|look forward", para, re.I):
+            kept = []
+            for line_group in re.split(r"(?<=[.!?,:])\n", para):
+                sents = split_sentences(line_group)
+                keep = [s for s in sents if not DISCLAIMER.search(s)
+                        # A pleasantry that carries a number or a link is a fact.
+                        and not (PLEASANTRY.match(s) and not re.search(r"\d", s))]
+                if keep:
+                    kept.append("".join(keep).rstrip())
+            para = "\n".join(kept)
+        if para.strip():
+            paras.append(para)
+    lines = "\n\n".join(paras).split("\n")
+    # Closing signature: keep the sender's name, drop the sign-off and contact block.
+    for i in range(len(lines) - 1, max(-1, len(lines) - 14), -1):
+        if SIGN_OFF.match(lines[i]):
+            tail = [ln.strip() for ln in lines[i + 1:] if ln.strip()]
+            if len(tail) <= 7 and all(len(t) < 70 and not re.search(r"[.!?]$|^P\.?S\b|^[-*#>]|:\s", t)
+                                      or re.match(r"(?:tel|phone|mobile|cell|fax|email|web|t|m|e|p)\s*:", t, re.I)
+                                      for t in tail):
+                lines = lines[:i] + tail[:1]
+            break
+    return "\n".join(lines)
+
+
+# ---------- prose ----------
+
+def protect(text, vault):
+    text = vault.hide_all(r"^([ \t]*)(`{3,}|~{3,})[^\n]*\n(?:.*?\n)??[ \t]*\2[`~]*[ \t]*$", text, re.M | re.S)
+    text = vault.hide_all(r"(?<!`)(`+)(?!`)(?:[^\n]|\n(?!\s*\n))+?(?<!`)\1(?!`)", text)
+    text = vault.hide_all(r"^[ \t]*>[^\n]*", text, re.M)                     # quoted lines
+    text = vault.hide_all(r"\b(?:[a-z][a-z0-9+.\-]*://|www\.)[^\s<>\"']*[^\s<>\"'.,;:!?)\]]", text, re.I)
+    text = vault.hide_all(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+", text)          # email addresses
+    text = vault.hide_all(r'"(?:[^"\n]|\n(?!\s*\n))+"|\u201c[^\u201d]+\u201d|\u00ab[^\u00bb]+\u00bb', text)
+    return vault.hide_all(r"(?<![\w'])'(?=\S)[^'\n]*(?:(?<=\w)'(?=\w)[^'\n]*)*(?<=\S)'(?!\w)|\u2018[^\u2019\n]+\u2019(?!\w)", text)
+
+
+def squeeze_prose(text, notes):
+    out, seen, dropped = [], set(), 0
+    prev = None
+    for line in text.split("\n"):
+        line = line.rstrip()
+        if not line:
+            continue
+        indent = re.match(r"[ \t]*", line).group()
+        body = line[len(indent):]
+        is_list = re.match(r"(?:[-*+]|\d+[.)])\s", body)
+        if len(indent.expandtabs(4)) >= 4 and not is_list:
+            out.append(line)  # could be an indented code block
+            prev = line
+            continue
+        body = re.sub(r"[ \t\u00a0]+", " ", body)
+        line = (indent if is_list else "") + body
+        if body.startswith("#"):
+            seen = set()  # the same line under another heading can mean something else
+        has_words = re.search(r"[A-Za-z]{2}|\x00", body)
+        table = body.startswith("|")
+        if has_words and not table and (line == prev or (len(body) >= 40 and body in seen)):
+            dropped += 1
+            continue
+        seen.add(body)
+        prev = line
+        out.append(line)
+    if dropped:
+        notes.append("repeated lines dropped: %d" % dropped)
+    return "\n".join(out)
+
+
+STOP = COMMON | set("""be been being than into over under more less such other them us me him own same too
+just up down out off again further very between through against nor""".split())
+
+
+def summarize(text, ratio, notes):
+    """Keep the highest-scoring sentences, in their original order."""
+    units = []  # [text, separator, is_candidate]
+    lines, i = text.split("\n"), 0
+    fixed = re.compile(r"\s*(?:#|\||\x00\d+\x00\s*$)|[ \t]{4,}|\s*[-=*_]{3,}\s*$")
+    item = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
+    while i < len(lines):
+        if fixed.match(lines[i]):
+            units.append([lines[i], "\n", False])
+            i += 1
+            continue
+        block = [lines[i]]
+        # Join hard-wrapped lines: a long line without end punctuation goes on.
+        while (i + 1 < len(lines) and len(lines[i]) >= 50 and not re.search(r"[.!?:]$", lines[i])
+               and not fixed.match(lines[i + 1]) and not item.match(lines[i + 1])):
+            i += 1
+            block.append(lines[i])
+        i += 1
+        sents = split_sentences("\n".join(block))
+        for n, sent in enumerate(sents):
+            units.append([sent.strip(), "\n" if n == len(sents) - 1 else " ", True])
+    cands = [n for n, u in enumerate(units) if u[2]]
+    if len(cands) < 5:
+        notes.append("level 3 skipped: fewer than 5 sentences")
+        return text
+    bags = {n: Counter(w for w in re.findall(r"[^\W\d_][\w'-]+", units[n][0].lower()) if w not in STOP)
+            for n in cands}
+    docs = Counter(w for bag in bags.values() for w in bag)
+    corpus = Counter()
+    for bag in bags.values():
+        corpus.update(bag)
+    scores, after_heading = {}, True
+    for n in range(len(units)):
+        if n not in bags:
+            after_heading = True
+            continue
+        bag, sent = bags[n], units[n][0]
+        # Words central to the whole text score high, words in every sentence do not.
+        weight = sum(corpus[w] * math.log(1 + len(cands) / docs[w]) for w in bag)
+        score = weight / math.sqrt(len(bag) + 3)
+        score *= 1 + 0.25 * min(3, len(re.findall(r"\d[\d.,]*", re.sub(r"\x00\d+\x00", "", sent))))
+        if re.search(r"\b(?:not|never|no|must|cannot|except|unless|only|deadline|required|decided)\b|n't\b", sent, re.I):
+            score *= 1.25
+        if after_heading:
+            score *= 1.3
+        scores[n], after_heading = score, False
+    budget = ratio * sum(len(units[n][0]) for n in cands)
+    keep, used = set(), 0
+    for n in sorted(cands, key=lambda k: -scores[k]):
+        size = len(units[n][0])
+        if not keep or used + size <= budget:
+            keep.add(n)
+            used += size
+    notes.append("level 3 kept %d of %d sentences: content was removed" % (len(keep), len(cands)))
+    out = ""
+    for n, (body, sep, cand) in enumerate(units):
+        if not cand or n in keep:
+            out += body + sep
+        elif sep == "\n" and out and not out.endswith("\n"):
+            out = out.rstrip() + "\n"
+    return out.strip("\n")
+
+
+def compress(text, level=2, ext="", ratio=0.5):
+    """Return (compressed text, notes)."""
+    notes = []
+    if ext in DATA_EXTS - HASH_COMMENTS - {".ini"} or ext in CODE:
+        if level > 1:
+            notes.append("code or data: used level 1, since levels 2 and 3 are for prose")
+        if ext in CODE:
+            return compress_code(text, ext, notes), notes
+        return compress_data(text, ext), notes
+    vault = Vault()
+    text = protect(text, vault)
+    if level >= 2:
+        text = drop_boilerplate(text)
+    text = squeeze_prose(text, notes)
+    if level >= 2:
+        text = by_section(text)
+    if level >= 3:
+        text = summarize(text, ratio, notes)
+    return vault.restore(text), notes
+
+
+def by_section(text):
+    """Apply the phrase rules, but leave headings and table rows alone."""
+    out, block = [], []
+    for line in text.split("\n") + ["#"]:
+        if line.startswith(("#", "|")):
+            if block:
+                out.append(apply_phrases("\n".join(block)))
+                block = []
+            out.append(line)
+        else:
+            block.append(line)
+    return "\n".join(out[:-1])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("file", help="file to compress, or - for stdin")
+    ap.add_argument("--level", type=int, choices=[1, 2, 3], default=2, help="default: 2")
+    ap.add_argument("--ratio", type=float, default=0.5,
+                    help="level 3: share of the prose to keep, 0-1 (default: 0.5)")
+    ap.add_argument("--as", dest="ext", metavar="EXT",
+                    help="treat the input as this file type, e.g. --as .py for code on stdin")
+    ap.add_argument("--model", choices=["gpt", "claude"], default="claude",
+                    help="model family for the token counts (default: claude)")
+    args = ap.parse_args()
+    if not 0 < args.ratio <= 1:
+        ap.error("--ratio must be above 0 and at most 1")
+    ext = args.ext or os.path.splitext(args.file)[1]
+    ext = ("." + ext.lstrip(".")).lower() if ext else ""
+    try:
+        text = read_text(args.file)
+    except (ValueError, OSError) as exc:
+        sys.exit("compress: %s: %s" % (args.file, exc))
+    result, notes = compress(text, args.level, ext, args.ratio)
+    print(result)
+    sys.stdout.flush()
+    dense = ext in CODE | DATA_EXTS
+    before = count_tokens(text, dense, args.model)
+    after = count_tokens(result, dense, args.model)
+    for note in notes:
+        print("note: " + note, file=sys.stderr)
+    print("tokens: %d -> %d, saved %.1f%% | %s" % (
+        before, after, 100 * (before - after) / before if before else 0, method_note(args.model)),
+        file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        main()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

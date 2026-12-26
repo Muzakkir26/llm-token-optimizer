@@ -1,0 +1,12 @@
+Hi Priya,
+
+I hope this email finds you well. I am writing to inform you that, due to the fact that the vendor missed its deadline, the migration of the billing database will now start on 14 March 2025 instead of 3 March. It is important to note that in order to complete the work, the team is going to need a total of 6 hours of downtime. At this point in time, the majority of the 1,240 customer accounts have been tested, and Marcus Webb came to the conclusion that the `sync_invoices()` job is able to run on a daily basis. Please note that in the event that the error rate goes above 2.5%, we will roll back prior to 06:00 UTC. The vendor said "in order to proceed, we need written approval", and the full plan is at https://example.com/in-order-to/plan?id=77. It should be noted that the budget is not very flexible, and it is absolutely essential that nobody exceeds $18,500.
+
+Please do not hesitate to contact me if you have any questions.
+
+Best regards,
+Elena Ortiz
+Senior Program Manager
+Tel: 555-0142
+
+This email and any attachments are confidential and intended solely for the use of the addressee. If you are not the intended recipient, please delete it.

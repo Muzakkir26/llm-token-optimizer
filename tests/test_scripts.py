@@ -1,0 +1,159 @@
+"""Run with: python3 -m unittest discover tests"""
+import ast
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL = os.path.join(os.path.dirname(HERE), "token-saver")
+SCRIPTS = os.path.join(SKILL, "scripts")
+sys.path.insert(0, SCRIPTS)
+sys.dont_write_bytecode = True
+import compress as c  # noqa: E402
+import count_tokens as ct  # noqa: E402
+
+
+def run(script, *args, stdin=None):
+    return subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args],
+                          input=stdin, capture_output=True, encoding="utf-8")
+
+
+def level2(text):
+    return c.compress(text, 2)[0]
+
+
+class Compress(unittest.TestCase):
+    def test_saves_20_percent_and_keeps_facts(self):
+        path = os.path.join(HERE, "samples", "wordy.txt")
+        with open(path, encoding="utf-8") as fh:
+            before = fh.read()
+        # Leave out greeting, signature and disclaimer: the paragraph alone must save 20%.
+        para = before.split("\n\n")[1]
+        after = level2(para)
+        self.assertLess(ct.count_tokens(after), 0.8 * ct.count_tokens(para))
+        for fact in ["14 March 2025", "3 March", "6 hours", "1,240", "Marcus Webb", "`sync_invoices()`",
+                     "daily", "2.5%", "roll back before 06:00 UTC", "$18,500", "not very flexible",
+                     '"in order to proceed, we need written approval"', "missed its deadline",
+                     "https://example.com/in-order-to/plan?id=77", "most of the"]:
+            self.assertIn(fact, after)
+        self.assertIn("Elena Ortiz", level2(before))
+
+    def test_rule_count(self):
+        self.assertGreaterEqual(len(c._table), 40)
+
+    def test_meaning_is_kept(self):
+        for same in ["It performs as well as Postgres.", "This is not a very good idea.",
+                     "It isn't really done.", "Very few people came.", "The Very Large Telescope is here.",
+                     "Users will have the ability to log in.", "As a matter of course, we log.",
+                     "Call utilize(x) in src/very/really.py.", "At the end of the day, the till is counted.",
+                     "Errors in the process of hiring.", "The derivative with respect to x is 3.5."]:
+            self.assertEqual(level2(same), same)
+
+    def test_grammar_after_edits(self):
+        self.assertEqual(level2("It is an extremely large file."), "It is a large file.")
+        self.assertEqual(level2("A large number of the servers failed."), "Many of the servers failed.")
+        self.assertEqual(level2("Please note that npm is slow."), "npm is slow.")
+        self.assertEqual(level2("Please note that in order to log in, wait."), "To log in, wait.")
+
+    def test_quoted_text_is_verbatim(self):
+        for same in ['He said "in  order to win".', "> in order to  win", "```\nin order to\n\n\nx\n```"]:
+            self.assertEqual(level2(same), same)
+
+    def test_same_line_under_two_headings_stays(self):
+        line = "- Requires approval from the finance team in every case.\n"
+        self.assertEqual(level2("# A\n" + line + "# B\n" + line).count("finance"), 2)
+
+    def test_postscript_is_not_a_signature(self):
+        self.assertIn("5 May", level2("Hi.\n\nThanks,\nBob\nPS: deadline is 5 May"))
+
+    def test_code_keeps_its_behaviour(self):
+        for name in os.listdir(SCRIPTS):
+            if name.endswith(".py"):
+                with open(os.path.join(SCRIPTS, name), encoding="utf-8") as fh:
+                    src = fh.read()
+                out = c.compress(src, 2, ".py")[0]
+                self.assertEqual(ast.dump(ast.parse(src)), ast.dump(ast.parse(out)))
+                self.assertLess(len(out), len(src))
+        js = 'const u = "http://a.b"; // drop\nconst r = /[/]\\/\\//g; /* drop */\nconst t = `// ${`/* keep */`}\n\n`;'
+        out = c.compress(js, 1, ".js")[0]
+        self.assertNotIn("drop", out)
+        for keep in ['"http://a.b"', "/[/]\\/\\//g", "`// ${`/* keep */`}\n\n`"]:
+            self.assertIn(keep, out)
+
+    def test_data_is_lossless(self):
+        doc = '{\n  "a  b": [1.50, 2],\n  "c": "x  y"\n}'
+        self.assertEqual(c.compress(doc, 3, ".json")[0], '{"a  b":[1.50,2],"c":"x  y"}')
+        rows = "a,b\n1,2\n1,2\n\n3,\"x\n\ny\"\n"
+        self.assertEqual(c.compress(rows, 2, ".csv")[0], "a,b\n1,2\n1,2\n3,\"x\n\ny\"")
+
+    def test_level3_respects_ratio(self):
+        text = " ".join("Item %d covers topic %s in some detail today." % (i, chr(97 + i) * 5) for i in range(20))
+        out = c.compress(text, 3, "", 0.3)[0]
+        self.assertLessEqual(len(out), 0.33 * len(text))
+
+
+class Skim(unittest.TestCase):
+    def skim(self, name, body, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, name)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            res = run("skim.py", path, *args)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return res.stdout
+
+    def test_python(self):
+        out = self.skim("a.py", "import os\nclass A(B):\n    async def f(self, x: int = 1) -> str:\n        pass\n")
+        self.assertIn("L2-4  class A(B)", out)
+        self.assertIn("L3-4  async def f(self, x: int=1) -> str", out)
+
+    def test_js(self):
+        out = self.skim("a.js", "app.use = function use(fn) {\n  run(() => {\n  });\n};\n"
+                                "class A {\n  go(a,\n     b) {\n    if (a) {\n    }\n  }\n}\n")
+        self.assertIn("L1  app.use = function use(fn)", out)
+        self.assertIn("L6  go(a, b)", out)
+        self.assertNotIn("run(", out)
+        self.assertNotIn("if (", out)
+
+    def test_csv_quoted_newline(self):
+        out = run("skim.py", os.path.join(HERE, "samples", "orders.csv")).stdout
+        self.assertIn("columns: 5, rows: 5", out)
+
+    def test_markdown_ignores_fences(self):
+        out = self.skim("a.md", "# T\nintro\n```sh\n# not a heading\n```\n## S\nbody\n")
+        self.assertIn("headings: 2", out)
+        self.assertIn("L6-7  ## S | body", out)
+
+    def test_json_bad_json_and_max(self):
+        self.assertIn("keys: 1", self.skim("a.json", json.dumps({"k": [1, 2]})))
+        self.assertIn("could not parse", self.skim("b.json", "{oops"))
+        big = "".join("def f%d(): pass\n" % i for i in range(200))
+        self.assertEqual(len(self.skim("c.py", big, "--max", "20").splitlines()), 20)
+
+    def test_empty_file(self):
+        self.assertIn("empty", self.skim("a.md", ""))
+
+
+class Count(unittest.TestCase):
+    def test_folder_is_sorted(self):
+        out = run("count_tokens.py", SKILL, "--price", "10").stdout
+        nums = [int(ln.split()[0]) for ln in out.splitlines()[1:] if ln.split()[0].isdigit()]
+        self.assertEqual(nums[:-1], sorted(nums[:-1], reverse=True))
+        self.assertEqual(nums[-1], sum(nums[:-1]))
+
+    def test_stdin_and_help(self):
+        self.assertIn("words:      2", run("count_tokens.py", "-", stdin="hello world").stdout)
+        for script in ("count_tokens.py", "skim.py", "compress.py"):
+            self.assertEqual(run(script, "--help").returncode, 0)
+            self.assertNotEqual(run(script, "/no/such/file").returncode, 0)
+
+    def test_skill_file(self):
+        with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as fh:
+            self.assertLess(len(fh.readlines()), 150)
+
+
+if __name__ == "__main__":
+    unittest.main()
