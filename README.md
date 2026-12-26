@@ -66,7 +66,8 @@ conversation, and every later question pays for that text again. For calculation
 
 ### New tasks and connected apps
 
-Costs are against no skill. The first two rows used tasks written after the skill was frozen.
+Costs are against no skill. The seven new tasks were not used while improving the skill. Three of the ten chat
+questions were. The tables above were measured with earlier versions of the skill.
 
 | Test | Sonnet 5.6 | Haiku 5.5 |
 |---|---|---|
