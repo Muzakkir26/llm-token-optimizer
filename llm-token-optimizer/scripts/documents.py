@@ -311,6 +311,8 @@ def read_xlsx(path):
                     value = "TRUE" if value == "1" else "FALSE"
                 elif kind == "n" and value and cell.get("s") in dates:
                     value = as_date(value, base)
+                elif kind == "n" and len(value) > 15:
+                    value = "%.15g" % float(value)  # 721.1900000000001 is stored for 721.19
                 if not value and child(cell, "f") is not None:
                     value = "=" + (child(cell, "f").text or "")  # never calculated
                 if value and at - width > 20:  # a long gap: name the cell instead of writing commas
@@ -430,6 +432,12 @@ READERS = {".docx": read_docx, ".docm": read_docx, ".pptx": read_pptx, ".pptm": 
            ".xlsx": read_xlsx, ".xlsm": read_xlsx, ".ipynb": read_ipynb, ".pdf": read_pdf}
 
 
+# Joined letters, special spaces and invisible hyphens that would hide a word from a search.
+LETTERS = {0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl", 0xFB05: "st", 0xFB06: "st",
+           0xA0: " ", 0x2007: " ", 0x202F: " ", 0x2009: " ", 0xAD: None, 0x200B: None, 0xFEFF: None,
+           0x2010: "-", 0x2011: "-"}
+
+
 def extract(path):
     """Return the text of a document. Raise DocumentError if it cannot be read."""
     try:
@@ -439,7 +447,7 @@ def extract(path):
     except (ArithmeticError, AttributeError, EOFError, LookupError, RuntimeError, TypeError, ValueError,
             zipfile.BadZipFile, zlib.error) as exc:
         raise DocumentError("damaged or unusual file (%s: %s)" % (type(exc).__name__, exc))
-    text = re.sub(r"[ \t]+(?=\n)", "", text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = re.sub(r"[ \t]+(?=\n)", "", text.translate(LETTERS).replace("\r\n", "\n").replace("\r", "\n"))
     return re.sub(r"\n{3,}", "\n\n", text).strip("\n") + "\n"
 
 

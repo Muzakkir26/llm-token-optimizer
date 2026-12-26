@@ -1,12 +1,13 @@
 # LLM Token Optimizer
 
 A Claude skill that cuts token use without lowering answer quality. It has working rules for the
-assistant and six scripts that need only Python 3.9 or later.
+assistant and seven scripts that need only Python 3.9 or later.
 PDF files also need `pip install pypdf`.
 
 | Script | What it does |
 |---|---|
 | `skim.py` | Finds facts in a file or folder, outlines it with line numbers, or prints one function or section |
+| `table.py` | Filters, counts and adds up rows of an Excel or CSV file |
 | `compress.py` | Shortens prose, logs and code comments, and reports the percentage saved |
 | `count_tokens.py` | Estimates tokens and cost for a file or folder |
 | `documents.py` | Gets the text out of Word, Excel, PowerPoint, PDF and Jupyter files, for the scripts above |
@@ -25,15 +26,15 @@ Every run, on both sides, gave a correct result by automatic checks.
 | Three facts from a long changelog | $0.048 | $0.036 | -24% |
 | Bug fix, CSV module | $0.070 | $0.056 | -21% |
 | Long build log | $0.049 | $0.044 | -11% |
-| Four-question session | $0.181 | $0.175 | -3% |
+| Four-question session | $0.063 | $0.059 | -6% |
 | Failing test suite | $0.058 | $0.058 | -1% |
 | Write docs from code | $0.074 | $0.076 | +3% |
 | Long server log | $0.070 | $0.072 | +4% |
 | Bug fix, argument parser | $0.063 | $0.074 | +16% |
-| **All tasks** | **$0.790** | **$0.674** | **-15%** |
+| **All tasks** | **$0.672** | **$0.559** | **-17%** |
 
-The 95% interval for the total is -23% to -7%. One baseline run read the whole handbook and cost four times
-the usual amount. Without that run the total is -9%. With three runs per task, treat single rows as rough.
+The 95% interval for the total is -27% to -8%. One baseline run read the whole handbook and cost four times
+the usual amount. Without that run the total is -11%. With three runs per task, treat single rows as rough.
 
 Most of the saving came from the hook's session rules: the outline or log step was needed in only 1 of 30
 runs. Install the hook to get these results. See [benchmarks](benchmarks/README.md) for the method and raw data.
@@ -50,8 +51,17 @@ Four questions about long documents that were not used while building the skill.
 | Two facts in PDF release notes | $0.054 | $0.037 | -32% | -57% |
 | **All questions** | **$0.236** | **$0.143** | **-39%** | **-49%** |
 
-These need the hook. Without it the change on Haiku was -14%, too uncertain to rely on, and Sonnet was not measured. A question that
-needs a calculation, or a list of every section, saves little.
+These need the hook. With the skill alone, the same questions cost about 21% less on Sonnet and 14% less on Haiku.
+
+### Long chats and calculations
+
+| Test | Sonnet 5.6 | Haiku 5.5 |
+|---|---|---|
+| One chat with ten questions about documents and code | **-44%** | **-30%** |
+| Adding up and comparing rows of a spreadsheet | 0% | -15% |
+
+The chat was run twice per side on Sonnet and three times on Haiku. The skill keeps less text in the
+conversation, and every later question pays for that text again. For calculations in a spreadsheet the skill alone, without the hook, costs slightly more.
 
 ## Compared with other skills
 
@@ -59,21 +69,26 @@ A second, separate run of the same ten tasks, with four setups and three runs ea
 
 | Setup | Total cost | Compared with no skill |
 |---|---|---|
-| **This skill, with its hook** | **$0.667** | **-12%** |
-| No skill | $0.761 | |
-| another skill | $0.765 | about the same |
-| An earlier rules-only skill | $0.780 | about the same |
+| **This skill, with its hook** | **$0.550** | **-15%** |
+| No skill | $0.645 | |
+| another skill | $0.653 | about the same |
+| An earlier rules-only skill | $0.670 | about the same |
 
 another skill shortens replies, and its author's tests measured reply length. This test measures the cost of
 whole tasks, where replies are a small part. Larger projects such as another skill were not tested.
 
 ## Install
 
-Upload `llm-token-optimizer.skill` in the Skills settings of the Claude app, or copy the `llm-token-optimizer`
-folder to `~/.claude/skills/` for Claude Code. Remove other token-saving skills first, so that two do not run at once.
+**Claude Code.** This installs the skill and turns on its automatic mode. It needs version 2.1.275 or later, and Python 3.9 or later.
 
-For Claude Code, also turn on the automatic mode below. Claude does not always open a skill by itself, and the
-results above were measured with that mode on.
+```
+/plugin install llm-token-optimizer --marketplace Muzakkir26/llm-token-optimizer
+```
+
+**Claude app.** Upload `llm-token-optimizer.skill` in the Skills settings. The app has no automatic mode, so the savings above
+do not apply to it.
+
+Remove other token-saving skills first, so that two do not run at once.
 
 Install `tiktoken` for closer token counts. Without it the scripts use a character-based estimate.
 
@@ -83,12 +98,15 @@ Install `tiktoken` for closer token counts. Without it the scripts use a charact
 python llm-token-optimizer/scripts/skim.py src/
 python llm-token-optimizer/scripts/skim.py src/app.py --show main
 python llm-token-optimizer/scripts/skim.py contract.pdf --find "notice|interest|liability"
+python llm-token-optimizer/scripts/table.py sales.xlsx --where "Region=East" --sum Total --by Product
 npm test 2>&1 | python llm-token-optimizer/scripts/compress.py - --as log
 python llm-token-optimizer/scripts/compress.py notes.txt --level 2
 python llm-token-optimizer/scripts/count_tokens.py src/ --price 3
 ```
 
 ## Automatic mode for Claude Code
+
+The plugin turns this on. If you copied the folder to `~/.claude/skills/` instead, run:
 
 ```sh
 python ~/.claude/skills/llm-token-optimizer/scripts/hook.py --install
@@ -116,6 +134,8 @@ Environment settings: `LLM_TOKEN_OPTIMIZER_OFF=1` turns it off. `LLM_TOKEN_OPTIM
 ```sh
 python ~/.claude/skills/llm-token-optimizer/scripts/audit.py --last 5
 ```
+
+With the plugin, ask Claude "where did my tokens go?" instead.
 
 Run it in a project folder. It reads Claude Code's transcripts on your machine and sends nothing anywhere.
 

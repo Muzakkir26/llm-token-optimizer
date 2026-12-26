@@ -1,0 +1,8 @@
+{
+  "name": "llm-token-optimizer",
+  "description": "The LLM Token Optimizer skill with its hook",
+  "owner": {"name": "Muzakkir26"},
+  "plugins": [
+    {"name": "llm-token-optimizer", "source": "./", "description": "Cuts input and output tokens without lowering answer quality."}
+  ]
+}

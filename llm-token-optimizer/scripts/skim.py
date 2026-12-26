@@ -376,6 +376,23 @@ def fit(items, limit, headings=False):
     return items, total - len(items)
 
 
+def describe_pages(text, items):
+    """Say what is on each PDF page: its section titles, or its first line that is not a running header."""
+    lines, out = text.split("\n"), []
+    plain = lambda s: re.sub(r"\d+", "0", s.strip().lower())  # noqa: E731
+    pages = [[int(n) for n in re.findall(r"\d+", w)] for _, w, _ in items]
+    seen = {}
+    for p in pages:
+        for key in {plain(ln) for ln in lines[p[0]:p[-1]]}:
+            seen[key] = seen.get(key, 0) + 1
+    for (depth, where, label), p in zip(items, pages):
+        own = [ln.strip() for ln in lines[p[0]:p[-1]] if ln.strip() and seen[plain(ln)] < max(3, len(pages) / 3)]
+        titles = [ln for ln in own if len(ln) < 120 and NUMBERED.match(ln)][:4]
+        about = "; ".join(clip(t, 60) for t in titles) if titles else clip(own[0], 90) if own else ""
+        out.append((depth, where, label.split(" | ")[0] + (" | " + about if about else "")))
+    return out
+
+
 def outline(text, ext, limit):
     """Return (summary, items) for any text file."""
     try:
@@ -385,6 +402,8 @@ def outline(text, ext, limit):
             return outline_sheets(text)
         if ext in DOCUMENTS:
             summary, items = outline_text(text)
+            if ext == ".pdf":
+                items = describe_pages(text, items)
             bare = re.findall(r"(?m)^#+ Page (\d+).*\n\n\(no text on this page", text)
             if bare:
                 summary += " | pages without text, maybe scans: %s%s" % (
@@ -521,6 +540,13 @@ NUMBERED = re.compile(r"\s*(?:[\[(]?v?\d+(?:\.\d+)+(?:[-\w.]*)[\])]?(?:\s+[A-Z(\
                       r"(?i:chapter|section|part|article|clause|appendix|schedule)\s+(?:\d|[A-Z]\b).{0,70})\s*$")
 
 
+def across(line, after):
+    """A wrapped line joined to the next one, with a split word put back together."""
+    if re.search(r"[a-z]-$", line) and re.match(r"\s*[a-z]", after):
+        return line[:-1] + after.lstrip()
+    return line.rstrip() + " " + after.lstrip()
+
+
 def find(target, pattern, limit):
     """Print the lines that match, under the heading they belong to."""
     try:
@@ -528,7 +554,7 @@ def find(target, pattern, limit):
     except re.error:
         pattern = re.escape(pattern)
         wanted = re.compile(pattern, re.I)
-    found, unread = [], []
+    found, unread, texts = [], [], {}
     for path in walk(target) if os.path.isdir(target) else [target]:
         ext = os.path.splitext(path)[1].lower()
         try:
@@ -549,11 +575,21 @@ def find(target, pattern, limit):
             elif ext == ".pdf" and len(line) < 120 and NUMBERED.match(line):
                 title = "L%d %s" % (n, line.strip())
             m = wanted.search(line)
+            after = lines[n] if n < len(lines) else ""
+            if not m and line.strip() and after.strip() and ext in TEXT | {".pdf"}:
+                # The term may be split over a line break. Leave it if the next line has it alone.
+                joined = across(line, after)
+                m = wanted.search(joined)
+                if m and (m.end() <= len(line.rstrip()) or wanted.search(after)):
+                    m = None
+                line = joined if m else line
             if m:
+                if ext == ".pdf":
+                    texts[path] = lines
                 where = head + (" > under " + title if title and not title.startswith("L%d " % n) else "")
                 found.append((path, where, header if header != line else "", n, line, m))
     width = 700 if len(found) <= 5 else 200
-    last, shown, note = None, found, ""
+    last, shown, note, done = None, found, "", 0
     if len(found) > limit:
         shown, note = rarest(found, pattern, limit)
     for path, head, header, n, line, m in shown:
@@ -562,7 +598,16 @@ def find(target, pattern, limit):
                 print(path)
             if head and not head.startswith("L%d " % n):
                 print("%s%s" % (clip(head), " | columns: " + clip(header, 300) if header else ""))
+            if not last or path != last[0]:
+                done = 0
             last = (path, head)
+        if path in texts and len(found) <= 8:  # PDF lines are short, so add the ones around it
+            for k in range(max(done + 1, n - 1), min(n + 1, len(texts[path])) + 1):
+                near = texts[path][k - 1]
+                if near.strip() and not near.startswith("#"):
+                    print("  L%d  %s" % (k, clip(near, 300)))
+                done = k
+            continue
         print("  L%d  %s" % (n, around(line, m, width)))
     if len(found) > limit:
         print("... best %d of %d matching lines%s. Narrow the pattern or raise --max for the rest."

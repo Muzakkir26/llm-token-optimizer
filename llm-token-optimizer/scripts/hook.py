@@ -32,7 +32,7 @@ import time
 sys.dont_write_bytecode = True
 from compress import compress_log  # noqa: E402
 from count_tokens import count_tokens, is_dense  # noqa: E402
-from documents import DOCUMENTS  # noqa: E402
+from documents import DOCUMENTS, SHEETS  # noqa: E402
 import skim  # noqa: E402
 
 RULES = """Working rules for this session, to save tokens without losing quality:
@@ -258,12 +258,32 @@ def session_start(event):
         rules += ('\n- This folder has documents: %s%s. To look something up in one, run "%s" "%s" FILE --find '
                   "'word1|word2' with every term you need. Without --find it prints an outline. --lines A-B prints a part."
                   % (", ".join(found[:6]), " and more" if len(found) > 6 else "", sys.executable, skim_py))
+        if any(os.path.splitext(f)[1].lower() in SHEETS for f in found):
+            rules += (" To filter, count or add up a spreadsheet, run table.py from the same folder: "
+                      "FILE --where 'Col=x' --where 'Date=2025-06' --sum Col --by Col. Without options it lists the columns.")
     return {"hookEventName": "SessionStart", "additionalContext": rules}
+
+
+def installed_by_hand():
+    """Whether settings.json already runs this hook, so the plugin does not do everything twice."""
+    folder = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    here = os.path.join(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), ".claude")
+    for path in (os.path.join(folder, "settings.json"), os.path.join(here, "settings.local.json")):
+        try:
+            with open(path, encoding="utf-8-sig") as fh:
+                groups = json.load(fh).get("hooks", {}).get("SessionStart", [])
+            if any(is_ours(h) for g in groups for h in g.get("hooks", [])):
+                return True
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    return False
 
 
 def run_hook():
     try:
         if os.environ.get("LLM_TOKEN_OPTIMIZER_OFF") == "1":
+            return
+        if os.environ.get("CLAUDE_PLUGIN_ROOT") and installed_by_hand():
             return
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         kind = (event.get("hook_event_name"), event.get("tool_name"))

@@ -21,7 +21,8 @@ def run_one(template, prompts, arm, model="sonnet", cap="0.8"):
         open(os.path.dirname(d)+"/log%d.jsonl"%i,"w").write(r.stdout)
         rows=[json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
         e=[x for x in rows if x.get("type")=="result"][-1]; sid=e["session_id"]; u=e["usage"]
-        out["cost"]+=e["total_cost_usd"]; out["turns"]+=e["num_turns"]; out["output"]+=u["output_tokens"]
+        out["cost"]=e["total_cost_usd"]  # a resumed session reports its running total
+        out["turns"]+=e["num_turns"]; out["output"]+=u["output_tokens"]
         out["cached"]+=u["cache_read_input_tokens"]; out["written"]+=u["cache_creation_input_tokens"]; out["fresh"]+=u["input_tokens"]
         out["texts"].append(e.get("result") or ""); out["err"]=e.get("is_error")
         for x in rows:

@@ -16,6 +16,7 @@ They are in this skill's `scripts` folder. Run them directly. Do not read their 
 | Need | Run |
 |---|---|
 | A fact from a Word, Excel, PowerPoint, PDF or Jupyter file | `python scripts/skim.py <file or folder> --find "word1\|word2"` |
+| Count, filter or add up rows of an Excel or CSV file | `python scripts/table.py <file> --where "Region=East" --sum Total --by Product` |
 | What a document, long file or folder holds | `python scripts/skim.py <file or folder>` |
 | One part of it | add `--show <function, section or sheet>` or `--lines 40-90` |
 | Output over about 100 lines | `<command> 2>&1 \| python scripts/compress.py - --as log` |

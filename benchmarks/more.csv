@@ -1,0 +1,71 @@
+test,model,setup,cost_usd,correct
+ten-question chat,Sonnet 5.6,no skill,0.23163,10 of 10
+ten-question chat,Sonnet 5.6,skill and hook,0.12953,10 of 10
+ten-question chat,Sonnet 5.6,no skill,0.23691,10 of 10
+ten-question chat,Sonnet 5.6,skill and hook,0.13264,10 of 10
+ten-question chat,Haiku 5.5,skill and hook,0.01281,10 of 10
+ten-question chat,Haiku 5.5,skill and hook,0.0128,10 of 10
+ten-question chat,Haiku 5.5,no skill,0.0158,9 of 10
+ten-question chat,Haiku 5.5,skill and hook,0.01156,10 of 10
+ten-question chat,Haiku 5.5,no skill,0.01576,10 of 10
+ten-question chat,Haiku 5.5,no skill,0.02159,10 of 10
+calculation: units in a quarter,Sonnet 5.6,no skill,0.04997,True
+calculation: best month,Sonnet 5.6,no skill,0.04637,True
+calculation: units in a quarter,Sonnet 5.6,no skill,0.04442,True
+calculation: best month,Sonnet 5.6,no skill,0.04482,True
+calculation: best month,Sonnet 5.6,skill and hook,0.05111,True
+calculation: best month,Sonnet 5.6,skill and hook,0.04,True
+calculation: best month,Sonnet 5.6,no skill,0.05056,True
+calculation: units in a quarter,Sonnet 5.6,no skill,0.04468,True
+calculation: best month,Sonnet 5.6,skill and hook,0.04471,True
+calculation: units in a quarter,Sonnet 5.6,skill and hook,0.04841,True
+calculation: units in a quarter,Sonnet 5.6,skill and hook,0.04762,True
+calculation: units in a quarter,Sonnet 5.6,skill and hook,0.04984,True
+calculation: best month,Haiku 5.5,skill only,0.00342,True
+calculation: units in a quarter,Haiku 5.5,skill only,0.00355,True
+calculation: best month,Haiku 5.5,skill only,0.00356,True
+calculation: best month,Haiku 5.5,no skill,0.00361,True
+calculation: best month,Haiku 5.5,skill only,0.00363,True
+calculation: units in a quarter,Haiku 5.5,skill and hook,0.00317,True
+calculation: units in a quarter,Haiku 5.5,skill and hook,0.00326,True
+calculation: units in a quarter,Haiku 5.5,skill and hook,0.00328,True
+calculation: units in a quarter,Haiku 5.5,skill only,0.00444,True
+calculation: best month,Haiku 5.5,skill and hook,0.00318,True
+calculation: units in a quarter,Haiku 5.5,no skill,0.00433,True
+calculation: best month,Haiku 5.5,skill and hook,0.0031,True
+calculation: best month,Haiku 5.5,skill only,0.00413,True
+calculation: best month,Haiku 5.5,no skill,0.0036,True
+calculation: units in a quarter,Haiku 5.5,no skill,0.00365,True
+calculation: best month,Haiku 5.5,no skill,0.00356,True
+calculation: best month,Haiku 5.5,skill only,0.00346,True
+calculation: best month,Haiku 5.5,no skill,0.0041,True
+calculation: best month,Haiku 5.5,skill and hook,0.00319,True
+calculation: units in a quarter,Haiku 5.5,skill and hook,0.00328,True
+calculation: units in a quarter,Haiku 5.5,skill only,0.00445,True
+calculation: units in a quarter,Haiku 5.5,skill and hook,0.00326,True
+calculation: best month,Haiku 5.5,skill and hook,0.0033,True
+calculation: units in a quarter,Haiku 5.5,skill only,0.00439,True
+calculation: best month,Haiku 5.5,skill only,0.00343,True
+calculation: best month,Haiku 5.5,no skill,0.00405,True
+calculation: best month,Haiku 5.5,skill and hook,0.00259,True
+calculation: units in a quarter,Haiku 5.5,no skill,0.00358,True
+calculation: units in a quarter,Haiku 5.5,no skill,0.00381,True
+calculation: best month,Haiku 5.5,skill and hook,0.00312,True
+calculation: units in a quarter,Haiku 5.5,no skill,0.00354,True
+calculation: units in a quarter,Haiku 5.5,no skill,0.00379,True
+calculation: units in a quarter,Haiku 5.5,skill only,0.00439,True
+calculation: best month,Haiku 5.5,no skill,0.00358,True
+calculation: units in a quarter,Haiku 5.5,skill only,0.00447,True
+calculation: units in a quarter,Haiku 5.5,skill and hook,0.00382,True
+document: excel,Sonnet 5.6,skill only,0.03771,True
+document: excel,Sonnet 5.6,skill only,0.03876,True
+document: minutes,Sonnet 5.6,skill only,0.03783,True
+document: minutes,Sonnet 5.6,skill only,0.03869,True
+document: notes,Sonnet 5.6,skill only,0.04206,True
+document: minutes,Sonnet 5.6,skill only,0.04362,True
+document: notes,Sonnet 5.6,skill only,0.05024,True
+document: excel,Sonnet 5.6,skill only,0.04534,True
+document: notes,Sonnet 5.6,skill only,0.04838,True
+document: contract,Sonnet 5.6,skill only,0.05048,True
+document: contract,Sonnet 5.6,skill only,0.06096,True
+document: contract,Sonnet 5.6,skill only,0.06883,True

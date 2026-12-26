@@ -177,7 +177,7 @@ class Skim(unittest.TestCase):
 
     def test_folder_map(self):
         out = run("skim.py", SKILL).stdout
-        self.assertIn("10 files", out)
+        self.assertIn("11 files", out)
         self.assertIn("count_tokens.py | ", out)
         self.assertIn("get_encoder", out)
 
@@ -289,6 +289,14 @@ class Hook(unittest.TestCase):
         for command in ("cat big.py | grep def", "cat big.py > x", "sed -n 1,400p big.py", "cat gone.py"):
             self.assertIsNone(self.send(dict(self.bash(command, text), cwd=self.home, session_id=command)), command)
 
+    def test_plugin_stays_quiet_when_installed_by_hand(self):
+        event = {"hook_event_name": "SessionStart", "source": "startup", "cwd": self.home}
+        plugin = {"CLAUDE_PLUGIN_ROOT": "/x", "CLAUDE_PROJECT_DIR": self.home}
+        self.assertIsNotNone(self.send(event, **plugin))
+        run("hook.py", "--install", env=self.env)
+        self.assertIsNone(self.send(event, **plugin))
+        self.assertIsNotNone(self.send(event))
+
     def test_session_rules_are_short(self):
         out = self.send({"hook_event_name": "SessionStart", "source": "startup", "cwd": self.home})
         self.assertLess(ct.count_tokens(out["additionalContext"]), 200)
@@ -399,6 +407,14 @@ class Documents(unittest.TestCase):
         self.assertIn("no match", self.skim("report.docx", "--find", "zzz"))
         self.assertIn("*", self.skim("report.docx", "--find", "a|(b") + "*")  # a broken pattern is not a crash
 
+    def test_find_over_a_line_break(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.txt")
+            with open(path, "w") as fh:
+                fh.write("The notice\nperiod is long.\nEarly termi-\nnation costs more.\n")
+            self.assertIn("notice period", run("skim.py", path, "--find", "notice period").stdout)
+            self.assertIn("Early termination costs", run("skim.py", path, "--find", "termination").stdout)
+
     def test_find_in_a_folder(self):
         res = run("skim.py", os.path.join(HERE, "samples"), "--find", "hire two|48,200")
         self.assertIn("deck.pptx", res.stdout)
@@ -445,6 +461,62 @@ class Documents(unittest.TestCase):
                 res = run("skim.py", path)
                 self.assertEqual(res.returncode, 1)
                 self.assertNotIn("Traceback", res.stderr)
+
+
+class Table(unittest.TestCase):
+    ROWS = ("Id,Day,Region,Amount\n1,2025-05-30,East,\"1,000.50\"\n2,2025-06-02,East,20\n3,2025-06-09,West,$5\n"
+            "4,2025-07-01,east,(10)\n5,2025-07-02,West,n/a\nTotal,,,1015.50\n")
+
+    def table(self, *args, rows=ROWS):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.csv")
+            with open(path, "w") as fh:
+                fh.write(rows)
+            res = run("table.py", path, *args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout
+
+    def test_sum_skips_totals_and_reports_odd_cells(self):
+        out = self.table("--sum", "amount")
+        self.assertIn("amount = 1015.50 | rows 4", out)
+        self.assertIn("left out: 1 total", out)
+        self.assertIn("NOT INCLUDED, not a plain number: 1 cells, such as row 6: n/a", out)
+
+    def test_conditions(self):
+        self.assertIn("Amount = 1010.50 | rows 3", self.table("--where", "Region=EAST", "--sum", "Amount"))
+        for cond, n in (("Day=2025-06", 2), ("Day=2025-06*", 2), ("Day=2025", 5), ("Day>=2025-06", 4), ("Day<2025-07", 3),
+                        ("Day<=2025-06", 3), ("Amount>5", 2), ("Amount<=5", 2), ("Region!=East", 2), ("Region~es", 2)):
+            self.assertIn("%d of 5 rows match" % n, self.table("--where", cond), cond)
+        self.assertIn("Region holds, for example: East, West", self.table("--where", "Region=North"))
+
+    def test_groups(self):
+        out = self.table("--sum", "Amount", "--by", "Day:month")
+        self.assertIn("2025-06: Amount = 25 ", out)
+        self.assertIn("ALL GROUPS: Amount = 1015.50", out)
+        many = "Id,N\n" + "".join("%d,1\n" % i for i in range(100))
+        self.assertIn("ONLY 60 OF 100 GROUPS SHOWN", self.table("--by", "Id", "--sum", "N", rows=many).split("\n")[0])
+
+    def test_unclear_numbers_are_not_guessed(self):
+        self.assertIn("2 cells", self.table("--sum", "N", rows="A,N\nx,\"1.240,50\"\ny,5%\nz,3\n"))
+
+    def test_excel(self):
+        res = run("table.py", os.path.join(HERE, "samples", "orders.xlsx"), "--where", "date=2025-03-08", "--sum", "amount")
+        self.assertIn("amount = 73.50 | rows 1", res.stdout)
+        res = run("table.py", os.path.join(HERE, "samples", "orders.xlsx"), "--sum", "price")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("customer", res.stderr)
+
+
+class Plugin(unittest.TestCase):
+    def test_files_agree(self):
+        root = os.path.dirname(HERE)
+        with open(os.path.join(root, ".claude-plugin", "plugin.json")) as fh:
+            plugin = json.load(fh)
+        self.assertTrue(os.path.exists(os.path.join(root, plugin["skills"][0], "SKILL.md")))
+        with open(os.path.join(root, "hooks", "hooks.json")) as fh:
+            hooks = json.load(fh)["hooks"]
+        self.assertEqual(set(hooks), {"SessionStart", "PreToolUse", "PostToolUse"})
+        self.assertIn("llm-token-optimizer/scripts/hook.py", hooks["PreToolUse"][0]["hooks"][0]["command"])
 
 
 class Audit(unittest.TestCase):
