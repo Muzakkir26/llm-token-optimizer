@@ -1,6 +1,6 @@
 ---
 name: token-saver
-description: Cuts input and output tokens without lowering answer quality, and should be used for any task where saving tokens matters, such as long files, Word, Excel, PowerPoint or PDF documents, long chats, large tool output, or cost-sensitive work.
+description: Cuts input and output tokens without lowering answer quality. Use it to open any Word (.docx), Excel (.xlsx), PowerPoint (.pptx), PDF or Jupyter file, by outline first. Use it whenever the user mentions tokens, usage, limits, cost or their Claude bill, asks where their tokens went or how many tokens something is, or wants a task done cheaply, briefly or with low token use. Also use it for long files, long logs, large folders and long chats.
 ---
 
 # Token saver

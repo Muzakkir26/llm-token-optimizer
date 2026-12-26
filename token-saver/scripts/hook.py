@@ -100,6 +100,8 @@ def outline_for(event, path, how):
     lines, tokens = text.count("\n") + 1, count_tokens(text, is_dense(path))
     summary, items = skim.outline(text, ext, 60)
     shown, omitted = skim.fit(items, 60)
+    while len(shown) > 1 and sum(len(skim.clip(t, 140)) + 2 * d + 12 for d, _, t in shown) > 7500:
+        shown, omitted = shown[:-1], omitted + 1
     body = "\n".join("%s%s %s" % ("  " * d, w, skim.clip(t, 140)) for d, w, t in shown)
     # A whole read must cost clearly more than the outline, or this saves nothing.
     if lines <= limit("TOKEN_SAVER_LINES", 200) or tokens < 3 * count_tokens(body, True) or tokens < 1500:
@@ -108,7 +110,7 @@ def outline_for(event, path, how):
         return None
     clean_up()
     return ("token-saver: %s has %d lines (about %d tokens), so here is its outline instead.\n%s\n%s\n%s%s"
-            % (path, lines, tokens, how, summary, body[:7500],
+            % (path, lines, tokens, how, summary, body,
                "\n... %d entries omitted" % omitted if omitted else ""))
 
 
@@ -277,7 +279,7 @@ def is_ours(handler):
 
 def settings(project, install):
     path = (os.path.join(os.getcwd(), ".claude", "settings.local.json") if project
-            else os.path.join(os.path.expanduser("~"), ".claude", "settings.json"))
+            else os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json"))
     data = {}
     if os.path.exists(path):
         try:
@@ -311,7 +313,7 @@ def settings(project, install):
         print("No change needed in %s" % path)
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    if os.path.exists(path):
+    if install and os.path.exists(path):  # uninstalling keeps the copy from before the install
         shutil.copy2(path, path + ".token-saver.bak")
         print("Backup: %s.token-saver.bak" % path)
     target = os.path.realpath(path)

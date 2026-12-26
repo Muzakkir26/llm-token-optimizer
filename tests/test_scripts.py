@@ -288,6 +288,19 @@ class Hook(unittest.TestCase):
         out = self.send({"hook_event_name": "SessionStart", "source": "startup", "cwd": self.home})
         self.assertLess(ct.count_tokens(out["additionalContext"]), 200)
 
+    def test_long_outline_ends_on_a_whole_line(self):
+        with open(self.big, "w") as fh:
+            fh.write("".join("def f%d(%s):\n%s\n" % (i, "x" * 200, "    a = 1\n" * 40) for i in range(90)))
+        out = self.send(self.read())["permissionDecisionReason"]
+        self.assertLess(len(out), 8500)
+        lines = [ln for ln in out.split("\n") if ln.startswith("L")]
+        self.assertIn("%d entries omitted" % (90 - len(lines)), out)
+
+    def test_install_follows_the_config_folder(self):
+        folder = os.path.join(self.home, "elsewhere")
+        run("hook.py", "--install", env=dict(self.env, CLAUDE_CONFIG_DIR=folder))
+        self.assertTrue(os.path.exists(os.path.join(folder, "settings.json")))
+
     def test_install_keeps_other_settings(self):
         path = os.path.join(self.home, ".claude", "settings.json")
         os.makedirs(os.path.dirname(path))

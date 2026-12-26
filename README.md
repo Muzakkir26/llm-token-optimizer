@@ -1,7 +1,8 @@
-# Token saver
+# LLM Token Optimizer
 
-A Claude skill that cuts token use without lowering answer quality. It has working rules for the
-assistant and six scripts that need only Python 3.9 or later. PDF files also need `pip install pypdf`.
+This project holds one Claude skill, named `token-saver`. It cuts token use without lowering answer
+quality, and has working rules for the assistant and six scripts that need only Python 3.9 or later.
+PDF files also need `pip install pypdf`.
 
 | Script | What it does |
 |---|---|
@@ -55,6 +56,9 @@ whole tasks, where replies are a small part. Larger projects such as another ski
 
 Upload `token-saver.skill` in the Skills settings of the Claude app, or copy the `token-saver`
 folder to `~/.claude/skills/` for Claude Code. Remove any older skill named `token-saver` first.
+
+For Claude Code, also turn on the automatic mode below. Claude does not always open a skill by itself, and the
+results above were measured with that mode on.
 
 Install `tiktoken` for closer token counts. Without it the scripts use a character-based estimate.
 
