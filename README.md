@@ -34,10 +34,11 @@ python token-saver/scripts/count_tokens.py src/ --price 3
 python ~/.claude/skills/token-saver/scripts/hook.py --install
 ```
 
-This adds two hooks to `~/.claude/settings.json` after making a backup. Use `--project` to change only
+This adds three hooks to `~/.claude/settings.json` after making a backup. Use `--project` to change only
 the current project, and `--uninstall` to remove them. Start a new session afterwards.
 
-- **Files over 200 lines.** The first full read returns an outline. Repeating the read returns the file.
+- **Session start.** Adds five short working rules, about 150 tokens.
+- **Files over 200 lines.** The first full read, or plain `cat`, returns an outline. Repeating it returns the file.
 - **Build, test, install and log commands.** Output over 8,000 characters is shortened. Error and
   warning lines stay, and the full output is saved to a file. Diffs, `cat` and JSON are left alone.
 

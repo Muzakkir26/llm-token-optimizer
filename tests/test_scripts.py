@@ -249,6 +249,27 @@ class Hook(unittest.TestCase):
             self.assertIsNone(self.send(self.bash(command, self.LOG)), command)
         self.assertIsNone(self.send(self.bash("make", "short")))
 
+    def test_cat_of_a_long_file_becomes_an_outline(self):
+        with open(self.big) as fh:
+            text = fh.read()
+        os.makedirs(os.path.join(self.home, "sub"))
+        for n, command in enumerate(("cat big.py", "cd sub; ls; cat ../big.py && echo ok", "cat 'big.py'; make")):
+            event = dict(self.bash(command, "before\n" + text + "after"), cwd=self.home, session_id="c%d" % n)
+            out = self.send(event)["updatedToolOutput"]["stdout"]
+            self.assertTrue(out.startswith("before\n[token-saver:") and out.endswith("after"), out[-80:])
+            self.assertIn("L1-7 def f0(x)", out)
+            self.assertNotIn("a = x + 1", out)
+            self.assertIsNone(self.send(event))  # the second cat shows the file
+        with open(self.big, "w") as fh:
+            fh.write("\n\n" + text)
+        self.assertIsNotNone(self.send(dict(self.bash("cat big.py", text.strip()), cwd=self.home, session_id="blank")))
+        for command in ("cat big.py | grep def", "cat big.py > x", "sed -n 1,400p big.py", "cat gone.py"):
+            self.assertIsNone(self.send(dict(self.bash(command, text), cwd=self.home, session_id=command)), command)
+
+    def test_session_rules_are_short(self):
+        out = self.send({"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertLess(ct.count_tokens(out["additionalContext"]), 200)
+
     def test_install_keeps_other_settings(self):
         path = os.path.join(self.home, ".claude", "settings.json")
         os.makedirs(os.path.dirname(path))

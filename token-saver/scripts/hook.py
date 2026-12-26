@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Claude Code hook that saves tokens without relying on the model to remember.
 
+  Start  Adds five short working rules to each new session.
   Read   The first time a session opens a whole file over 200 lines, Claude gets
          an outline instead and picks a range. Asking again returns the full file.
+         `cat file` in a shell command is treated the same way.
   Bash   Long output from build, test, install and log commands is compressed.
          The full output is saved to a file and Claude is told where.
 
@@ -21,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import time
@@ -30,6 +33,12 @@ from compress import compress_log  # noqa: E402
 from count_tokens import count_tokens, is_dense  # noqa: E402
 import skim  # noqa: E402
 
+RULES = """Working rules for this session, to save tokens without losing quality:
+- Do independent steps in one turn: combine shell commands and send tool calls together.
+- Search first, then read only the ranges you need. Do not print files or output you will not use.
+- Edit in place. Do not reread a file after a successful edit.
+- Reply with the answer first and stop when it is covered. No step-by-step recap, and nothing the user already has.
+- Keep every test, check, warning and caveat that matters."""
 CACHE = os.path.join(os.path.expanduser("~"), ".cache", "token-saver")
 SKIP_EXTS = {".pdf", ".ipynb", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 MAX_BYTES = 5_000_000
@@ -80,13 +89,10 @@ def clean_up(days=7):
                 shutil.rmtree(path) if group == "seen" and not os.path.islink(path) else os.unlink(path)
 
 
-def before_read(event):
-    args = event["tool_input"]
-    path = args.get("file_path", "")
+def outline_for(event, path, how):
+    """Return an outline to show in place of a long file, or None to show the file."""
     ext = os.path.splitext(path)[1].lower()
-    if args.get("offset") or args.get("limit") or args.get("pages") or ext in SKIP_EXTS:
-        return None
-    if not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
+    if ext in SKIP_EXTS or not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
         return None
     text = skim.load(path)
     lines, tokens = text.count("\n") + 1, count_tokens(text, is_dense(path))
@@ -99,13 +105,47 @@ def before_read(event):
     if not first_time(event, path):
         return None
     clean_up()
-    reason = ("token-saver: %s has %d lines (about %d tokens), so here is its outline instead.\n"
-              "Read the ranges you need with offset and limit. If you do need the whole file, "
-              "send the same Read again and it will go through.\n%s\n%s%s"
-              % (path, lines, tokens, summary, body[:7500],
-                 "\n... %d entries omitted" % omitted if omitted else ""))
-    return {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": reason}
+    return ("token-saver: %s has %d lines (about %d tokens), so here is its outline instead.\n%s\n%s\n%s%s"
+            % (path, lines, tokens, how, summary, body[:7500],
+               "\n... %d entries omitted" % omitted if omitted else ""))
+
+
+def before_read(event):
+    args = event["tool_input"]
+    if args.get("offset") or args.get("limit") or args.get("pages"):
+        return None
+    reason = outline_for(event, args.get("file_path", ""),
+                         "Read the ranges you need with offset and limit. If you do need the whole file, "
+                         "send the same Read again and it will go through.")
+    return reason and {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                       "permissionDecisionReason": reason}
+
+
+def outline_cats(event, command, stdout):
+    """Swap each long file printed by a plain `cat file` for its outline."""
+    folders = [event.get("cwd") or os.getcwd()]
+    for m in re.finditer(r"(?:^|[;&\n(])\s*(cd|cat)\s+([^;&|<>()\n]+?)\s*(?=$|[;)\n]|&&|\|\|)", command):
+        try:
+            names = shlex.split(m.group(2))
+        except ValueError:
+            continue
+        if m.group(1) == "cd":
+            folders.insert(0, os.path.join(folders[0], os.path.expanduser(names[0])))
+            continue
+        for name in names:
+            path = next((p for p in (os.path.normpath(os.path.join(f, os.path.expanduser(name))) for f in folders)
+                         if os.path.isfile(p)), None)
+            if not path or os.path.getsize(path) > MAX_BYTES:
+                continue
+            with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+                text = fh.read().strip("\n")  # Claude Code trims blank lines around output
+            # Only swap text that is really there, so other output is never touched.
+            if text and text in stdout:
+                note = outline_for(event, path, "Print the ranges you need with sed -n 'A,Bp'. If you do need the "
+                                                "whole file, run cat again.")
+                if note:
+                    stdout = stdout.replace(text, "[%s]" % note, 1)
+    return stdout
 
 
 def shrink_output(command, stdout):
@@ -130,7 +170,13 @@ def after_bash(event):
             return None
         with open(path, encoding="utf-8", errors="replace") as fh:
             stdout = fh.read()
-    short = shrink_output(event["tool_input"].get("command", ""), stdout)
+    command = event["tool_input"].get("command", "")
+    new = {k: v for k, v in response.items() if not k.startswith("persistedOutput")}
+    swapped = outline_cats(event, command, stdout)
+    if swapped != stdout:
+        new["stdout"] = swapped
+        return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
+    short = shrink_output(command, stdout)
     if short is None:
         return None
     if not path:
@@ -140,11 +186,14 @@ def after_bash(event):
                        encoding="utf-8", errors="replace") as fh:
             fh.write(stdout)
         clean_up()
-    note = ("[token-saver: %d lines shortened to %d. Error and warning lines are kept. Full output: %s]\n"
+    note = ("[token-saver: %d lines shortened to %d. Every error and warning line is still here. Full output: %s]\n"
             % (stdout.count("\n") + 1, short.count("\n") + 1, path))
-    new = {k: v for k, v in response.items() if not k.startswith("persistedOutput")}
     new["stdout"] = note + short
     return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
+
+
+def session_start(event):
+    return {"hookEventName": "SessionStart", "additionalContext": RULES}
 
 
 def run_hook():
@@ -153,7 +202,8 @@ def run_hook():
             return
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         kind = (event.get("hook_event_name"), event.get("tool_name"))
-        handler = {("PreToolUse", "Read"): before_read, ("PostToolUse", "Bash"): after_bash}.get(kind)
+        handler = {("PreToolUse", "Read"): before_read, ("PostToolUse", "Bash"): after_bash,
+                   ("SessionStart", None): session_start}.get(kind)
         result = handler(event) if handler else None
         if result:
             print(json.dumps({"hookSpecificOutput": result}))
@@ -183,7 +233,7 @@ def settings(project, install):
             sys.exit("hook: %s has an unexpected shape. Nothing was changed." % path)
     before = json.dumps(data)
     hooks = data.setdefault("hooks", {})
-    for name in ("PreToolUse", "PostToolUse"):
+    for name, matcher in (("SessionStart", "startup|clear|compact"), ("PreToolUse", "Read"), ("PostToolUse", "Bash")):
         groups = []
         for group in hooks.get(name, []):
             rest = [h for h in group.get("hooks", []) if not is_ours(h)]
@@ -193,7 +243,7 @@ def settings(project, install):
                 groups.append(dict(group, hooks=rest))
         if install:
             command = '"%s" "%s"' % (sys.executable.replace("\\", "/"), os.path.abspath(__file__).replace("\\", "/"))
-            groups.append({"matcher": "Read" if name == "PreToolUse" else "Bash",
+            groups.append({"matcher": matcher,
                            "hooks": [{"type": "command", "command": command, "timeout": 15}]})
         hooks[name] = groups
         if not groups:
