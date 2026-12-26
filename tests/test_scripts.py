@@ -16,9 +16,9 @@ import compress as c  # noqa: E402
 import count_tokens as ct  # noqa: E402
 
 
-def run(script, *args, stdin=None):
+def run(script, *args, stdin=None, **kwargs):
     return subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args],
-                          input=stdin, capture_output=True, encoding="utf-8")
+                          input=stdin, capture_output=True, encoding="utf-8", **kwargs)
 
 
 def level2(text):
@@ -176,12 +176,126 @@ class Skim(unittest.TestCase):
 
     def test_folder_map(self):
         out = run("skim.py", SKILL).stdout
-        self.assertIn("5 files", out)
+        self.assertIn("7 files", out)
         self.assertIn("count_tokens.py | ", out)
         self.assertIn("get_encoder", out)
 
     def test_empty_file(self):
         self.assertIn("empty", self.skim("a.md", ""))
+
+
+class Hook(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("TOKEN_SAVER")}
+        self.env.update(HOME=self.home, USERPROFILE=self.home)
+        self.big = os.path.join(self.home, "big.py")
+        with open(self.big, "w") as fh:
+            fh.write("".join("def f%d(x):\n    a = x + 1\n    b = a * 2\n    c = b - 3\n    print(a, b, c)\n"
+                             "    d = [a, b, c]\n    return d\n\n" % i for i in range(60)))
+
+    def send(self, event, **env):
+        res = run("hook.py", stdin=event if isinstance(event, str) else json.dumps(event), env=dict(self.env, **env))
+        self.assertEqual(res.returncode, 0)
+        return json.loads(res.stdout)["hookSpecificOutput"] if res.stdout else None
+
+    def read(self, session="s", **args):
+        return {"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": session,
+                "tool_input": dict({"file_path": self.big}, **args)}
+
+    def bash(self, command, stdout, **extra):
+        return {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+                "tool_response": dict({"stdout": stdout, "stderr": "", "interrupted": False, "isImage": False}, **extra)}
+
+    def test_first_read_gets_outline_second_goes_through(self):
+        out = self.send(self.read())
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("L1-7 def f0(x)", out["permissionDecisionReason"])
+        self.assertIsNone(self.send(self.read()))
+        self.assertIsNotNone(self.send(self.read(session="other")))
+
+    def test_reads_left_alone(self):
+        self.assertIsNone(self.send(self.read(offset=1, limit=50)))
+        self.assertIsNone(self.send(self.read(file_path="/no/such/file.py")))
+        self.assertIsNone(self.send(self.read(file_path=os.path.join(HERE, "samples", "wordy.txt"))))
+        self.assertIsNone(self.send(self.read(), TOKEN_SAVER_OFF="1"))
+        self.assertIsNone(self.send("not json"))
+
+    LOG = "".join("compile unit %d in %d ms\n" % (i, i * 3) for i in range(900)) + "ERROR widget 7 missing\n"
+
+    def test_long_log_is_shortened_and_saved(self):
+        out = self.send(self.bash("cd app && make all", self.LOG))["updatedToolOutput"]
+        self.assertIn("ERROR widget 7 missing", out["stdout"])
+        self.assertLess(len(out["stdout"]), 600)
+        self.assertEqual(set(out), {"stdout", "stderr", "interrupted", "isImage"})
+        path = out["stdout"].split("Full output: ")[1].split("]")[0]
+        with open(path) as fh:
+            self.assertEqual(fh.read(), self.LOG)
+
+    def test_truncated_output_uses_the_saved_file(self):
+        path = os.path.join(self.home, "full.txt")
+        with open(path, "w") as fh:
+            fh.write(self.LOG)
+        out = self.send(self.bash("make", self.LOG[:9000], persistedOutputPath=path, persistedOutputSize=1))
+        self.assertIn("ERROR widget 7 missing", out["updatedToolOutput"]["stdout"])
+        self.assertIn(path, out["updatedToolOutput"]["stdout"])
+        self.assertNotIn("persistedOutputPath", out["updatedToolOutput"])
+        self.assertIsNone(self.send(self.bash("make", self.LOG, persistedOutputPath=path + ".gone")))
+
+    def test_other_commands_are_left_alone(self):
+        for command in ("cat make.log", "git diff", "echo make", "npm test -- --json", "pytest; cat out.txt"):
+            self.assertIsNone(self.send(self.bash(command, self.LOG)), command)
+        self.assertIsNone(self.send(self.bash("make", "short")))
+
+    def test_install_keeps_other_settings(self):
+        path = os.path.join(self.home, ".claude", "settings.json")
+        os.makedirs(os.path.dirname(path))
+        mine = {"model": "x", "hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [{"type": "command", "command": "mine"}]}]}}
+        with open(path, "w") as fh:
+            json.dump(mine, fh)
+        for _ in range(2):  # installing twice must not add it twice
+            self.assertEqual(run("hook.py", "--install", env=self.env).returncode, 0)
+        with open(path) as fh:
+            data = json.load(fh)
+        self.assertEqual([len(data["hooks"][k]) for k in ("PreToolUse", "PostToolUse")], [2, 1])
+        run("hook.py", "--uninstall", env=self.env)
+        with open(path) as fh:
+            self.assertEqual(json.load(fh), mine)
+        with open(path, "w") as fh:
+            fh.write("{broken")
+        self.assertNotEqual(run("hook.py", "--install", env=self.env).returncode, 0)
+        with open(path) as fh:
+            self.assertEqual(fh.read(), "{broken")
+
+
+class Audit(unittest.TestCase):
+    def test_report(self):
+        def ask(n, name, args):
+            use = {"input_tokens": 10, "cache_read_input_tokens": 1000 * n, "output_tokens": 5}
+            row = {"type": "assistant", "message": {"id": "m%d" % n, "model": "x", "usage": use, "content": [
+                {"type": "tool_use", "id": "t%d" % n, "name": name, "input": args}]}}
+            return [row, row]  # Claude Code repeats usage on every row of one request
+
+        def answer(n, text):
+            return [{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t%d" % n, "content": text}]}}]
+
+        body = "\n".join("%d\tline of source code" % i for i in range(300))
+        rows = (ask(1, "Read", {"file_path": "/a.py"}) + answer(1, body) + ask(2, "Read", {"file_path": "/a.py"})
+                + answer(2, body) + ask(3, "Bash", {"command": "make"}) + answer(3, Hook.LOG)
+                + ask(4, "Skill", {"skill": "docs"}) + answer(4, "Launching")
+                + [{"type": "user", "isMeta": True, "sourceToolUseID": "t4", "message": {"content": [{"type": "text", "text": "word " * 4000}]}}])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.jsonl")
+            with open(path, "w") as fh:
+                fh.write("\n".join(json.dumps(r) for r in rows) + "\n{broken\n")
+            res = run("audit.py", path)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for want in ("requests: 4 | largest context: 4,010", "40 new, 0 written to cache, 10,000 read from cache | output: 20",
+                     "repeated 1x with the same result: Read /a.py", "whole file read, 300 lines", "could be cut from this log: Bash make",
+                     "Skill docs", "unreadable lines skipped: 1"):
+            self.assertIn(want, res.stdout)
 
 
 class Count(unittest.TestCase):
@@ -193,8 +307,9 @@ class Count(unittest.TestCase):
 
     def test_stdin_and_help(self):
         self.assertIn("words:      2", run("count_tokens.py", "-", stdin="hello world").stdout)
-        for script in ("count_tokens.py", "skim.py", "compress.py"):
+        for script in ("count_tokens.py", "skim.py", "compress.py", "audit.py", "hook.py"):
             self.assertEqual(run(script, "--help").returncode, 0)
+        for script in ("count_tokens.py", "skim.py", "compress.py", "audit.py"):
             self.assertNotEqual(run(script, "/no/such/file").returncode, 0)
 
     def test_skill_file(self):

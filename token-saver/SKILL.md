@@ -20,6 +20,11 @@ Run them by path from this skill's folder. Do not read their source. `--help` li
 | A command will print more than about 100 lines | `<command> 2>&1 \| python scripts/compress.py - --as log` |
 | Before putting long prose into a prompt or summary | `python scripts/compress.py <file or -> [--level 1\|2\|3]` |
 | Before a big task, or to find what is large | `python scripts/count_tokens.py <file, folder or -> [--model gpt\|claude] [--price USD]` |
+| The user asks where their tokens went (Claude Code) | `python scripts/audit.py [--last 5]` |
+| The user asks for this to happen automatically (Claude Code) | `python scripts/hook.py --install [--project]` |
+
+Only install the hook when the user asks, because it edits their settings file. If a message starting
+with `token-saver:` replaces a file, read the ranges you need, or repeat the Read to get the whole file.
 
 `compress.py` levels (default 2):
 
