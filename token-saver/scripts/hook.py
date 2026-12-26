@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Claude Code hook that saves tokens without relying on the model to remember.
 
-  Start  Adds five short working rules to each new session.
+  Start  Adds five short working rules to each new session, and how to read Word,
+         Excel, PowerPoint, PDF and Jupyter files if the project has any.
   Read   The first time a session opens a whole file over 200 lines, Claude gets
          an outline instead and picks a range. Asking again returns the full file.
          `cat file` in a shell command is treated the same way.
@@ -31,6 +32,7 @@ import time
 sys.dont_write_bytecode = True
 from compress import compress_log  # noqa: E402
 from count_tokens import count_tokens, is_dense  # noqa: E402
+from documents import DOCUMENTS  # noqa: E402
 import skim  # noqa: E402
 
 RULES = """Working rules for this session, to save tokens without losing quality:
@@ -110,8 +112,45 @@ def outline_for(event, path, how):
                "\n... %d entries omitted" % omitted if omitted else ""))
 
 
+def may_show(event, path):
+    """This hook runs before Claude Code checks permissions, so never show a file the user blocked or
+    would be asked about: only files inside the project that no deny or ask rule could match."""
+    real, root = os.path.realpath(path), os.path.realpath(event.get("cwd") or os.getcwd())
+    base = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or root)
+    if not any(os.path.normcase(real).startswith(os.path.normcase(r.rstrip("/\\") + os.sep)) for r in (root, base)):
+        return False
+    files = ["/etc/claude-code/managed-settings.json", "/Library/Application Support/ClaudeCode/managed-settings.json",
+             r"C:\Program Files\ClaudeCode\managed-settings.json",
+             os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")]
+    for folder in {base, root}:
+        files += [os.path.join(folder, ".claude", n) for n in ("settings.json", "settings.local.json")]
+    for name in files:
+        try:
+            with open(name, encoding="utf-8-sig") as fh:
+                rules = json.load(fh).get("permissions") or {}
+            blocked = list(rules.get("deny") or []) + list(rules.get("ask") or [])
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, AttributeError, TypeError):
+            return False  # unreadable settings: stay out of the way
+        for rule in blocked:
+            m = re.fullmatch(r"Read(?:\((.*)\))?", str(rule).strip())
+            if not m:
+                continue
+            # Matched anywhere in the path. Too broad is safe, it only means a normal Read.
+            glob = re.sub(r"^(?:~|\.)?/+", "", (m.group(1) or "*").replace("\\", "/"))
+            regex = "".join({"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}.get(t, re.escape(t))
+                            for t in re.findall(r"\*\*/|\*\*|\*|\?|[^*?]+", glob.rstrip("/")))
+            if any(re.search("(?:^|/)%s(?:/|$)" % regex, p.replace("\\", "/"), re.I)
+                   for p in (real, os.path.abspath(path))) or re.search(r"[\[\]{}!]", glob):
+                return False
+    return True
+
+
 def before_read(event):
     args = event["tool_input"]
+    if not may_show(event, args.get("file_path", "")):
+        return None
     if args.get("offset") or args.get("limit") or args.get("pages"):
         return None
     reason = outline_for(event, args.get("file_path", ""),
@@ -192,8 +231,26 @@ def after_bash(event):
     return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
 
 
+def has_documents(root, budget=3000):
+    """Whether the top three folder levels hold a document. Stops early in huge projects."""
+    for path, folders, files in os.walk(root):
+        depth = os.path.relpath(path, root).count(os.sep) + (path != root)
+        folders[:] = [d for d in folders if d[0] != "." and d not in ("node_modules", "vendor", "venv")] if depth < 2 else []
+        budget -= len(files) + 1
+        if any(os.path.splitext(f)[1].lower() in DOCUMENTS for f in files):
+            return True
+        if budget < 0:
+            break
+    return False
+
+
 def session_start(event):
-    return {"hookEventName": "SessionStart", "additionalContext": RULES}
+    rules = RULES
+    if has_documents(event.get("cwd") or os.getcwd()):
+        skim_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skim.py")
+        rules += ('\n- For .docx, .xlsx, .pptx, .pdf and .ipynb files, run: "%s" "%s" FILE for an outline of the text, '
+                  "then add --lines A-B or --show NAME for a part." % (sys.executable, skim_py))
+    return {"hookEventName": "SessionStart", "additionalContext": rules}
 
 
 def run_hook():

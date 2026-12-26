@@ -25,6 +25,7 @@ import tokenize
 from collections import Counter
 
 sys.dont_write_bytecode = True
+from documents import SHEETS  # noqa: E402
 from count_tokens import DATA_EXTS, count_tokens, method_note, read_text  # noqa: E402
 
 EDIT = "\x00@\x00"  # marks where a phrase was changed, removed by tidy()
@@ -675,6 +676,8 @@ def compress(text, level=2, ext="", ratio=0.5):
     notes = []
     if ext == ".log":
         return compress_log(text, level, notes), notes
+    if ext in SHEETS:
+        ext = ".csv"
     if ext in DATA_EXTS - HASH_COMMENTS - {".ini", ".log"} or ext in CODE:
         if level > 1:
             notes.append("code or data: used level 1, since levels 2 and 3 are for prose")

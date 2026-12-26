@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Print a compact outline of a file, with line numbers, so you can read only
 the ranges you need. Handles code, Markdown/text, CSV/TSV, JSON/JSONL and
-YAML/TOML/INI. For any other file it prints the size and the first and last 10
+YAML/TOML/INI, and documents: Word, Excel, PowerPoint, PDF and Jupyter. For any other file it prints the size and the first and last 10
 lines.
 
   skim.py app.py                   outline of one file
   skim.py app.py --show parse      print only the function, class or section named parse
+  skim.py report.docx --lines 40-90   print those lines of the text in a document
   skim.py src/                     map of a folder, one line per file
 """
 import argparse
@@ -17,6 +18,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+from documents import DOCUMENTS, SHEETS, DocumentError  # noqa: E402
 from count_tokens import read_text, walk  # noqa: E402
 
 WIDTH = 160
@@ -214,7 +216,7 @@ def outline_text(text):
             end = heads[n + 1][1] if n + 1 < len(heads) else len(lines)
             while end > body and not lines[end - 1].strip():
                 end -= 1
-            first = next((ln for ln in lines[body:end] if ln.strip()), "")
+            first = next((ln for ln in lines[body:end] if ln.strip() and not re.match(r"\s*(```|~~~)", ln)), "")
             items.append((depth, span(at + 1, end), title + (" | " + clip(first, 90) if first else "")))
         return "headings: %d" % len(heads), items
     i = 0
@@ -302,6 +304,17 @@ def outline_json(text, ext):
     return "JSON object, keys: %d" % len(data), items
 
 
+def outline_sheets(text):
+    lines, items = text.split("\n"), []
+    starts = [i for i, ln in enumerate(lines) if ln.startswith("# Sheet: ")]
+    for n, i in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(lines)
+        rows = [k for k in range(i + 1, end) if lines[k].strip()]
+        items.append((0, span(i + 1, rows[-1] + 1 if rows else None), "%s | %d rows" % (lines[i], len(rows))))
+        items += [(1, span(k + 1), clip(lines[k], 300 if k == rows[0] else WIDTH)) for k in rows[:4]]
+    return "sheets: %d (each line starts with its row number)" % len(starts), items
+
+
 def outline_config(text, ext):
     """Keys and sections of YAML, TOML and INI, matched by line."""
     lines, items = text.split("\n"), []
@@ -365,6 +378,10 @@ def outline(text, ext, limit):
     try:
         if not text:
             return "empty", []
+        if ext in SHEETS:
+            return outline_sheets(text)
+        if ext in DOCUMENTS:
+            return outline_text(text)
         if ext in CODE:
             return outline_code(text, ext)
         if ext in (".csv", ".tsv"):
@@ -408,7 +425,13 @@ def show(path, text, ext, name):
     summary, items = outline(text, ext, 60)
     items = [(d, [int(n) for n in re.findall(r"\d+", w)], t) for d, w, t in items if w]
     want = name.lower()
-    if ext in CONFIG:
+    if ext in DOCUMENTS:  # "Page 4: Costs" answers to all of it, "Page 4" and "Costs"
+        named = []
+        for it in items:
+            full = name_of(it[2]).lower()
+            head, _, rest = full.partition(": ")
+            named.append((want if want in (head, rest) else full, it))
+    elif ext in CONFIG:
         named = [(re.split(r"\s*[:=]", it[2].lstrip("- "))[0].strip("[]\"' ").lower(), it) for it in items]
     else:
         named = [(name_of(it[2]).lower(), it) for it in items]
@@ -424,7 +447,7 @@ def show(path, text, ext, name):
     lines, done = text.split("\n"), 0
     for depth, where, label in hits:
         start, end = where[0], where[-1]
-        if ext in TEXT:  # a section includes its subsections
+        if ext in TEXT or ext in DOCUMENTS:  # a section includes its subsections
             later = [it for it in items if it[1][0] > start and it[0] <= depth]
             end = later[0][1][0] - 1 if later else len(lines)
             while end > start and not lines[end - 1].strip():
@@ -447,7 +470,7 @@ def folder_map(root, limit):
             skipped += 1
             continue
         names = []
-        if ext in CODE | CONFIG or ext in TEXT - {""}:
+        if ext in CODE | CONFIG | DOCUMENTS or ext in TEXT - {""}:
             _, items = outline(text, ext, 60)
             top = min((d for d, _, _ in items), default=0)
             if ext in CONFIG:
@@ -475,26 +498,39 @@ def main():
                     help="most lines to print (default: 60, minimum: 5)")
     ap.add_argument("--show", metavar="NAME",
                     help="print the source of the function, class, key or section with this name")
+    ap.add_argument("--lines", metavar="A-B", help="print these lines, as numbered in the outline")
     args = ap.parse_args()
+    if args.lines and not re.fullmatch(r"\d+(-\d+)?", args.lines):
+        ap.error("--lines takes a range such as 40-90")
     limit = max(5, args.max)
     if os.path.isdir(args.file):
-        if args.show:
-            ap.error("--show needs a file, not a folder")
+        if args.show or args.lines:
+            ap.error("--show and --lines need a file, not a folder")
         return folder_map(args.file, limit)
     try:
         size = os.path.getsize(args.file)
         text = load(args.file)
     except OSError as exc:
         sys.exit("skim: %s" % exc)
+    except DocumentError as exc:
+        sys.exit("skim: %s: %s" % (args.file, exc))
     except ValueError:
         print("%s | %d bytes | binary, not shown" % (args.file, size))
         return
     ext = os.path.splitext(args.file)[1].lower()
+    if args.lines:
+        first, _, last = args.lines.partition("-")
+        for n, line in enumerate(text.split("\n")[max(0, int(first) - 1):int(last or first)], max(1, int(first))):
+            print("%d\t%s" % (n, line))
+        return
     if args.show:
         return show(args.file, text, ext, args.show)
     summary, items = outline(text, ext, limit)
     print("%s | %d lines | %d bytes" % (args.file, text.count("\n") + 1 if text else 0, size))
     print(summary)
+    if ext in DOCUMENTS:
+        print("Line numbers refer to the text inside. Read it with --lines A-B or --show NAME.")
+        limit -= 1
     room = limit - 2
     shown, omitted = fit(items, room if len(items) <= room else room - 1)
     for depth, where, body in shown:

@@ -2,12 +2,16 @@
 """Estimate the tokens and input cost of a file, a folder, or stdin.
 
 Uses tiktoken if it is installed and can load its encoding. Otherwise uses a
-character heuristic. Only `--model gpt` with tiktoken gives an exact count.
+character heuristic. Word, Excel, PowerPoint, PDF and Jupyter files are counted
+by the text inside them. Only `--model gpt` with tiktoken gives an exact count.
 """
 import argparse
 import math
 import os
 import sys
+
+sys.dont_write_bytecode = True
+from documents import DOCUMENTS, SHEETS, extract  # noqa: E402
 
 CODE_EXTS = {
     ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".java", ".go",
@@ -15,7 +19,7 @@ CODE_EXTS = {
     ".kt", ".kts", ".scala", ".dart", ".sh", ".bash", ".zsh", ".sql", ".css",
     ".scss", ".less", ".html", ".xml", ".vue", ".svelte", ".r", ".lua", ".pl",
 }
-DATA_EXTS = {".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".ini", ".log"}
+DATA_EXTS = {".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".ini", ".log"} | SHEETS
 SKIP_DIRS = {"node_modules", "__pycache__", "venv", "dist", "build", "target"}
 
 # USD per 1M input tokens. Prices change: pass --price for a real budget.
@@ -67,7 +71,9 @@ def is_dense(path):
 
 
 def read_text(path):
-    """Read a file or stdin ('-'). Raise ValueError if it is binary."""
+    """Read a file or stdin ('-'), as text. Raise ValueError if it is binary."""
+    if path != "-" and os.path.splitext(path)[1].lower() in DOCUMENTS:
+        return extract(path)
     if path == "-":
         data = sys.stdin.buffer.read()
     else:

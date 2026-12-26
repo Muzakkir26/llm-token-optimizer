@@ -1,6 +1,6 @@
 ---
 name: token-saver
-description: Cuts input and output tokens without lowering answer quality, and should be used for any task where saving tokens matters, such as long files, long chats, large tool output, or cost-sensitive work.
+description: Cuts input and output tokens without lowering answer quality, and should be used for any task where saving tokens matters, such as long files, Word, Excel, PowerPoint or PDF documents, long chats, large tool output, or cost-sensitive work.
 ---
 
 # Token saver
@@ -16,6 +16,7 @@ Run them by path from this skill's folder. Do not read their source. `--help` li
 |---|---|
 | New folder or codebase | `python scripts/skim.py <folder>` |
 | Before opening a file over 200 lines | `python scripts/skim.py <file> [--max 60]` |
+| Word, Excel, PowerPoint, PDF or Jupyter file | `python scripts/skim.py <file>`, then `--lines 40-90` or `--show <name>` |
 | You need one function, class, key or section | `python scripts/skim.py <file> --show <name>` |
 | A command will print more than about 100 lines | `<command> 2>&1 \| python scripts/compress.py - --as log` |
 | Before putting long prose into a prompt or summary | `python scripts/compress.py <file or -> [--level 1\|2\|3]` |
@@ -25,6 +26,10 @@ Run them by path from this skill's folder. Do not read their source. `--help` li
 
 Only install the hook when the user asks, because it edits their settings file. If a message starting
 with `token-saver:` replaces a file, read the ranges you need, or repeat the Read to get the whole file.
+
+Document line numbers refer to the extracted text, so use `--lines`, not Read. PDF needs `pip install pypdf`
+or `pdftotext`: ask before installing. Pictures, charts and scanned pages have no text. If the answer may be in
+one, open the page itself.
 
 `compress.py` levels (default 2):
 

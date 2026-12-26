@@ -176,7 +176,7 @@ class Skim(unittest.TestCase):
 
     def test_folder_map(self):
         out = run("skim.py", SKILL).stdout
-        self.assertIn("7 files", out)
+        self.assertIn("8 files", out)
         self.assertIn("count_tokens.py | ", out)
         self.assertIn("get_encoder", out)
 
@@ -189,7 +189,7 @@ class Hook(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = tmp.name
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("TOKEN_SAVER")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("TOKEN_SAVER", "CLAUDE"))}
         self.env.update(HOME=self.home, USERPROFILE=self.home)
         self.big = os.path.join(self.home, "big.py")
         with open(self.big, "w") as fh:
@@ -202,7 +202,7 @@ class Hook(unittest.TestCase):
         return json.loads(res.stdout)["hookSpecificOutput"] if res.stdout else None
 
     def read(self, session="s", **args):
-        return {"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": session,
+        return {"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": session, "cwd": self.home,
                 "tool_input": dict({"file_path": self.big}, **args)}
 
     def bash(self, command, stdout, **extra):
@@ -215,6 +215,24 @@ class Hook(unittest.TestCase):
         self.assertIn("L1-7 def f0(x)", out["permissionDecisionReason"])
         self.assertIsNone(self.send(self.read()))
         self.assertIsNotNone(self.send(self.read(session="other")))
+
+    def test_blocked_and_outside_files_left_alone(self):
+        self.assertIsNone(self.send(dict(self.read(), cwd=HERE)))
+        os.mkdir(os.path.join(self.home, ".claude"))
+        for rule, shown in (("Read(./big.py)", False), ("Read(**/*.py)", False), ("Read(~/**)", False), ("Read", False),
+                            ("Read(./secret/**)", True), ("Bash(rm *)", True)):
+            for kind in ("deny", "ask"):
+                with open(os.path.join(self.home, ".claude", "settings.json"), "w") as fh:
+                    json.dump({"permissions": {kind: [rule]}}, fh)
+                out = self.send(self.read(session=rule + kind))
+                self.assertEqual(out is not None, shown, (rule, kind))
+
+    def test_document_rule_only_when_needed(self):
+        event = {"hook_event_name": "SessionStart", "source": "startup", "cwd": self.home}
+        self.assertNotIn("docx", self.send(event)["additionalContext"])
+        os.mkdir(os.path.join(self.home, "files"))
+        open(os.path.join(self.home, "files", "a.DOCX"), "w").close()
+        self.assertIn("skim.py", self.send(event)["additionalContext"])
 
     def test_reads_left_alone(self):
         self.assertIsNone(self.send(self.read(offset=1, limit=50)))
@@ -267,7 +285,7 @@ class Hook(unittest.TestCase):
             self.assertIsNone(self.send(dict(self.bash(command, text), cwd=self.home, session_id=command)), command)
 
     def test_session_rules_are_short(self):
-        out = self.send({"hook_event_name": "SessionStart", "source": "startup"})
+        out = self.send({"hook_event_name": "SessionStart", "source": "startup", "cwd": self.home})
         self.assertLess(ct.count_tokens(out["additionalContext"]), 200)
 
     def test_install_keeps_other_settings(self):
@@ -289,6 +307,67 @@ class Hook(unittest.TestCase):
         self.assertNotEqual(run("hook.py", "--install", env=self.env).returncode, 0)
         with open(path) as fh:
             self.assertEqual(fh.read(), "{broken")
+
+
+class Documents(unittest.TestCase):
+    def skim(self, name, *args):
+        res = run("skim.py", os.path.join(HERE, "samples", name), *args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout
+
+    def test_word(self):
+        out = self.skim("report.docx")
+        for part in ("# Office move", "# Budget | The total is 48,200 EUR.", "## Movers", "headings: 4"):
+            self.assertIn(part, out)
+        full = self.skim("report.docx", "--lines", "1-99")
+        self.assertIn(r"| Item | Cost \| EUR |", full)
+        self.assertIn("| Van | 1,240.50 |", full)
+        self.assertNotIn("REMOVED", full)  # a tracked deletion
+        section = self.skim("report.docx", "--show", "budget")
+        self.assertIn("Book by 5 May", section)
+        self.assertNotIn("lease", section)
+
+    def test_excel(self):
+        out = self.skim("orders.xlsx")
+        self.assertIn("# Sheet: Orders | 31 rows", out)
+        self.assertIn("# Sheet: Notes (hidden) | 3 rows", out)
+        self.assertIn('2: 1,"Webb, Marcus",10.5,2025-03-02', out)
+        notes = self.skim("orders.xlsx", "--show", "notes")
+        self.assertIn("3: ,=SUM(Orders!C2:C9)", notes)
+        self.assertIn("4: ZZ4=far", notes)
+
+    def test_powerpoint(self):
+        out = self.skim("deck.pptx", "--lines", "1-99")
+        for part in ("# Slide 1: Results", "Sales rose 12%", "Notes: Thank the team", "# Slide 2: Plan", "| Q1 | Hire two |"):
+            self.assertIn(part, out)
+        self.assertIn("Hire two", self.skim("deck.pptx", "--show", "slide 2"))
+
+    def test_notebook(self):
+        out = self.skim("study.ipynb", "--lines", "1-99")
+        for part in ("## Cell 2: total = 6 * 7", "42", "[picture not shown]"):
+            self.assertIn(part, out)
+        self.assertNotIn("QUJD", out)
+
+    def test_pdf(self):
+        res = run("skim.py", os.path.join(HERE, "samples", "manual.pdf"))
+        if "pip install pypdf" in res.stderr:
+            self.assertEqual(res.returncode, 1)
+            self.skipTest("no PDF reader here")
+        self.assertIn("Error E42 means low pressure.", res.stdout)
+        self.assertIn("may be a scan", res.stdout)
+        self.assertIn("E42", self.skim("manual.pdf", "--show", "page 2"))
+
+    def test_damaged_files_give_a_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("report.docx", "orders.xlsx", "deck.pptx", "study.ipynb"):
+                with open(os.path.join(HERE, "samples", name), "rb") as fh:
+                    data = fh.read()
+                path = os.path.join(tmp, name)
+                with open(path, "wb") as fh:
+                    fh.write(data[:len(data) // 2])
+                res = run("skim.py", path)
+                self.assertEqual(res.returncode, 1)
+                self.assertNotIn("Traceback", res.stderr)
 
 
 class Audit(unittest.TestCase):

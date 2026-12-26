@@ -9,6 +9,11 @@
   required facts. The checks do not judge style or how pleasant a reply is to read.
 - **Fairness.** The hook was tuned on a separate bug-fix task, then frozen. The build-log folder was also used once to
   check that the hook worked. Nothing was changed after seeing these results.
+- **Version.** Both sets of runs used the skill as it was at commit 56c7844, before it could read documents and before
+  the hook checked permission rules. Document files were not
+  part of it.
+- **Documents.** A small later check on Claude Haiku 5.5 asked one question each about a Word, Excel and PDF file, four
+  runs per side. All 24 answers were correct. Cost changed by -17%, +6% and -3%, which is too few runs to be sure of.
 - **Limits.** One model, three runs per task, short tasks. It does not measure long sessions, other models or
   the skill without its hook.
 

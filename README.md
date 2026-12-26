@@ -1,13 +1,14 @@
 # Token saver
 
 A Claude skill that cuts token use without lowering answer quality. It has working rules for the
-assistant and five scripts that need only Python 3.9 or later.
+assistant and six scripts that need only Python 3.9 or later. PDF files also need `pip install pypdf`.
 
 | Script | What it does |
 |---|---|
 | `skim.py` | Outlines a file with line numbers, maps a folder, or prints one function or section by name |
 | `compress.py` | Shortens prose, logs and code comments, and reports the percentage saved |
 | `count_tokens.py` | Estimates tokens and cost for a file or folder |
+| `documents.py` | Gets the text out of Word, Excel, PowerPoint, PDF and Jupyter files, for the scripts above |
 | `hook.py` | Makes Claude Code apply `skim.py` and `compress.py` automatically |
 | `audit.py` | Shows where the tokens went in a Claude Code session and what was avoidable |
 
@@ -76,13 +77,15 @@ python ~/.claude/skills/token-saver/scripts/hook.py --install
 This adds three hooks to `~/.claude/settings.json` after making a backup. Use `--project` to change only
 the current project, and `--uninstall` to remove them. Start a new session afterwards.
 
-- **Session start.** Adds five short working rules, about 150 tokens.
+- **Session start.** Adds five short working rules, about 150 tokens. If the project has Word, Excel, PowerPoint,
+  PDF or Jupyter files, it also says how to outline them.
 - **Files over 200 lines.** The first full read, or plain `cat`, returns an outline. Repeating it returns the file.
 - **Build, test, install and log commands.** Output over 8,000 characters is shortened. Error and
   warning lines stay, and the full output is saved to a file. Diffs, `cat` and JSON are left alone.
 
 Commands that exit with an error are not shortened. If the hook itself fails, the call goes ahead as
-normal. Set `TOKEN_SAVER_OFF=1` to turn it off, or `TOKEN_SAVER_LINES` and `TOKEN_SAVER_CHARS` to
+normal. Files outside the project, and files covered by a deny or ask rule for Read, are left to Claude
+Code's own permission check. Set `TOKEN_SAVER_OFF=1` to turn it off, or `TOKEN_SAVER_LINES` and `TOKEN_SAVER_CHARS` to
 change the limits. Files the hook saves are kept in `~/.cache/token-saver` and removed after a week.
 
 ## See where tokens went
