@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Print a compact outline of a file, with line numbers, so you can read only
 the ranges you need. Handles code, Markdown/text, CSV/TSV, JSON/JSONL and
-YAML/TOML/INI, and documents: Word, Excel, PowerPoint, PDF and Jupyter. For any other file it prints the size and the first and last 10
-lines.
+YAML/TOML/INI, and documents: Word, Excel, PowerPoint, PDF and Jupyter. For any
+other file it prints the size and the first and last 10 lines.
 
   skim.py app.py                   outline of one file
   skim.py app.py --show parse      print only the function, class or section named parse
   skim.py report.docx --lines 40-90   print those lines of the text in a document
+  skim.py report.docx --find "cost|price"   matching lines, with their section or sheet header
+  skim.py reports/ --find "acme"   the same for every file in a folder
   skim.py src/                     map of a folder, one line per file
 """
 import argparse
@@ -360,13 +362,14 @@ def outline_other(text, limit):
     return "first and last %d lines" % edge, [(0, "L%d" % (i + 1), clip(lines[i])) for i in picks]
 
 
-def fit(items, limit):
-    """Drop the deepest levels first, then cut the tail."""
+def fit(items, limit, headings=False):
+    """Drop the deepest levels first, then cut the tail. Headings are only cut
+    in the middle of a level when hardly any would be left."""
     total = len(items)
     while len(items) > limit and len({d for d, _, _ in items}) > 1:
         deepest = max(d for d, _, _ in items)
         kept = [it for it in items if it[0] < deepest]
-        if len(kept) < limit // 3:  # too little left: fill the space instead
+        if len(kept) < (5 if headings else limit // 3):  # too little left: fill the space instead
             break
         items = kept
     items = items[:limit]
@@ -381,7 +384,12 @@ def outline(text, ext, limit):
         if ext in SHEETS:
             return outline_sheets(text)
         if ext in DOCUMENTS:
-            return outline_text(text)
+            summary, items = outline_text(text)
+            bare = re.findall(r"(?m)^#+ Page (\d+).*\n\n\(no text on this page", text)
+            if bare:
+                summary += " | pages without text, maybe scans: %s%s" % (
+                    ", ".join(bare[:20]), " and %d more" % (len(bare) - 20) if len(bare) > 20 else "")
+            return summary, items
         if ext in CODE:
             return outline_code(text, ext)
         if ext in (".csv", ".tsv"):
@@ -460,6 +468,111 @@ def show(path, text, ext, name):
         done = end
 
 
+def around(line, match, width):
+    """The part of a long line around a match."""
+    line = line.rstrip()
+    if len(line) <= width:
+        return line
+    start = max(0, min(match.start() - width // 3, len(line) - width))
+    return ("..." if start else "") + line[start:start + width] + ("..." if start + width < len(line) else "")
+
+
+def alternatives(pattern):
+    """Split "a|b(c|d)" into its top-level parts, as compiled patterns."""
+    parts, depth, start, i = [], 0, 0, 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            i += 1
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "|" and depth == 0:
+            parts.append(pattern[start:i])
+            start = i + 1
+        i += 1
+    out = []
+    for part in parts + [pattern[start:]]:
+        try:
+            out.append((part, re.compile(part, re.I)))
+        except re.error:
+            return []
+    return [p for p in out if p[0]]
+
+
+def rarest(found, pattern, limit):
+    """With too many matches, keep the lines that hold the rarest terms. Returns (lines, note)."""
+    terms = alternatives(pattern)
+    hits = [[bool(rx.search(f[4])) for _, rx in terms] for f in found]
+    totals = [sum(col) for col in zip(*hits)]
+    # A line is worth more when it holds several terms, and rare ones count most.
+    score = [sum(1.0 / n for h, n in zip(row, totals) if h) for row in hits]
+    # Among equals, prefer lines that are mostly the term: headings, table rows, short facts.
+    order = sorted(range(len(found)), key=lambda i: (-score[i], len(found[i][4]) - len(found[i][5].group()), i))[:limit]
+    common = [i for i in order if score[i] < 0.1 * score[order[0]]]
+    best = sorted(set(order) - set(common[5:] if len(found) > 3 * limit else []))
+    note = ", ".join("%s: %d" % (t, n) for (t, _), n in zip(terms, totals)) if len(terms) > 1 else ""
+    return [found[i] for i in best], note
+
+
+# Section titles in text that has no heading marks, such as PDF: "3.2 Costs", "[7.1.0] (2021-05-21)", "Article 4".
+NUMBERED = re.compile(r"\s*(?:[\[(]?v?\d+(?:\.\d+)+(?:[-\w.]*)[\])]?(?:\s+[A-Z(\[].{0,70})?|\d{1,2}\.?\s+[A-Z][^.;:]{2,60}|"
+                      r"(?i:chapter|section|part|article|clause|appendix|schedule)\s+(?:\d|[A-Z]\b).{0,70})\s*$")
+
+
+def find(target, pattern, limit):
+    """Print the lines that match, under the heading they belong to."""
+    try:
+        wanted = re.compile(pattern, re.I)
+    except re.error:
+        pattern = re.escape(pattern)
+        wanted = re.compile(pattern, re.I)
+    found, unread = [], []
+    for path in walk(target) if os.path.isdir(target) else [target]:
+        ext = os.path.splitext(path)[1].lower()
+        try:
+            lines = load(path).split("\n")
+        except (ValueError, OSError) as exc:
+            if not os.path.isdir(target):
+                sys.exit("skim: %s: %s" % (path, exc if isinstance(exc, (DocumentError, OSError)) else "binary file"))
+            if ext in DOCUMENTS:
+                unread.append("%s: %s" % (path, exc))
+            continue
+        head, header, fresh, title = "", "", False, ""
+        for n, line in enumerate(lines, 1):
+            if (ext in DOCUMENTS or ext in TEXT) and re.match(r"#{1,6} ", line):
+                head, header = "L%d %s" % (n, line), ""
+                fresh = ext in SHEETS
+            elif fresh and line.strip():
+                header, fresh = line, False  # the first row names the columns
+            elif ext == ".pdf" and len(line) < 120 and NUMBERED.match(line):
+                title = "L%d %s" % (n, line.strip())
+            m = wanted.search(line)
+            if m:
+                where = head + (" > under " + title if title and not title.startswith("L%d " % n) else "")
+                found.append((path, where, header if header != line else "", n, line, m))
+    width = 700 if len(found) <= 5 else 200
+    last, shown, note = None, found, ""
+    if len(found) > limit:
+        shown, note = rarest(found, pattern, limit)
+    for path, head, header, n, line, m in shown:
+        if (path, head) != last:
+            if not last or path != last[0]:
+                print(path)
+            if head and not head.startswith("L%d " % n):
+                print("%s%s" % (clip(head), " | columns: " + clip(header, 300) if header else ""))
+            last = (path, head)
+        print("  L%d  %s" % (n, around(line, m, width)))
+    if len(found) > limit:
+        print("... best %d of %d matching lines%s. Narrow the pattern or raise --max for the rest."
+              % (len(shown), len(found), " (%s)" % note if note else ""))
+    for note in unread:
+        print("not searched: %s" % note)
+    if not found:
+        print("no match for %r. Run without --find to see the outline." % pattern)
+
+
 def folder_map(root, limit):
     rows, skipped = [], 0
     for path in walk(root):
@@ -494,15 +607,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", help="file to outline, or a folder to map")
-    ap.add_argument("--max", type=int, default=60, metavar="N",
-                    help="most lines to print (default: 60, minimum: 5)")
+    ap.add_argument("--max", type=int, metavar="N",
+                    help="most lines to print (default: 60, or 15 with --find)")
     ap.add_argument("--show", metavar="NAME",
                     help="print the source of the function, class, key or section with this name")
     ap.add_argument("--lines", metavar="A-B", help="print these lines, as numbered in the outline")
+    ap.add_argument("--find", metavar="PATTERN", help="print matching lines (regular expression, any case)")
     args = ap.parse_args()
     if args.lines and not re.fullmatch(r"\d+(-\d+)?", args.lines):
         ap.error("--lines takes a range such as 40-90")
-    limit = max(5, args.max)
+    limit = max(5, args.max or (15 if args.find else 60))
+    if args.find:
+        return find(args.file, args.find, limit)
     if os.path.isdir(args.file):
         if args.show or args.lines:
             ap.error("--show and --lines need a file, not a folder")
@@ -529,14 +645,18 @@ def main():
     print("%s | %d lines | %d bytes" % (args.file, text.count("\n") + 1 if text else 0, size))
     print(summary)
     if ext in DOCUMENTS:
-        print("Line numbers refer to the text inside. Read it with --lines A-B or --show NAME.")
+        print("Line numbers refer to the text inside. Read it with --find, --show or --lines.")
         limit -= 1
     room = limit - 2
-    shown, omitted = fit(items, room if len(items) <= room else room - 1)
+    headings = summary.startswith("headings:")
+    shown, omitted = fit(items, room if len(items) <= room else room - 1, headings)
     for depth, where, body in shown:
         print("%s%s%s" % ("  " * depth, where + "  " if where else "", clip(body, 620)))
     if omitted:
-        print("... %d entries omitted (raise --max to see more)" % omitted)
+        deeper = headings and {d for d, _, _ in shown}.isdisjoint(
+            {it[0] for it in items if it not in shown})
+        print("... %d entries omitted%s (raise --max to see more)" % (
+            omitted, ", all of them sub-headings of the ones above" if deeper else ""))
 
 
 if __name__ == "__main__":

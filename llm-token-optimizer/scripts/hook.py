@@ -99,7 +99,7 @@ def outline_for(event, path, how):
     text = skim.load(path)
     lines, tokens = text.count("\n") + 1, count_tokens(text, is_dense(path))
     summary, items = skim.outline(text, ext, 60)
-    shown, omitted = skim.fit(items, 60)
+    shown, omitted = skim.fit(items, 60, summary.startswith("headings:"))
     while len(shown) > 1 and sum(len(skim.clip(t, 140)) + 2 * d + 12 for d, _, t in shown) > 7500:
         shown, omitted = shown[:-1], omitted + 1
     body = "\n".join("%s%s %s" % ("  " * d, w, skim.clip(t, 140)) for d, w, t in shown)
@@ -237,25 +237,27 @@ def after_bash(event):
     return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
 
 
-def has_documents(root, budget=3000):
-    """Whether the top three folder levels hold a document. Stops early in huge projects."""
+def find_documents(root, budget=3000):
+    """Documents in the top three folder levels. Stops early in huge projects."""
+    found = []
     for path, folders, files in os.walk(root):
         depth = os.path.relpath(path, root).count(os.sep) + (path != root)
-        folders[:] = [d for d in folders if d[0] != "." and d not in ("node_modules", "vendor", "venv")] if depth < 2 else []
+        folders[:] = sorted(d for d in folders if d[0] != "." and d not in ("node_modules", "vendor", "venv")) if depth < 2 else []
         budget -= len(files) + 1
-        if any(os.path.splitext(f)[1].lower() in DOCUMENTS for f in files):
-            return True
-        if budget < 0:
+        found += [os.path.relpath(os.path.join(path, f), root) for f in sorted(files)
+                  if os.path.splitext(f)[1].lower() in DOCUMENTS and f[0] not in ".~"]
+        if budget < 0 or len(found) > 50:
             break
-    return False
+    return found
 
 
 def session_start(event):
-    rules = RULES
-    if has_documents(event.get("cwd") or os.getcwd()):
+    rules, found = RULES, find_documents(event.get("cwd") or os.getcwd())
+    if found:
         skim_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skim.py")
-        rules += ('\n- For .docx, .xlsx, .pptx, .pdf and .ipynb files, run: "%s" "%s" FILE for an outline of the text, '
-                  "then add --lines A-B or --show NAME for a part." % (sys.executable, skim_py))
+        rules += ('\n- This folder has documents: %s%s. To look something up in one, run "%s" "%s" FILE --find '
+                  "'word1|word2' with every term you need. Without --find it prints an outline. --lines A-B prints a part."
+                  % (", ".join(found[:6]), " and more" if len(found) > 6 else "", sys.executable, skim_py))
     return {"hookEventName": "SessionStart", "additionalContext": rules}
 
 

@@ -14,6 +14,7 @@ sys.path.insert(0, SCRIPTS)
 sys.dont_write_bytecode = True
 import compress as c  # noqa: E402
 import count_tokens as ct  # noqa: E402
+import skim as sk  # noqa: E402
 
 
 def run(script, *args, stdin=None, **kwargs):
@@ -176,7 +177,7 @@ class Skim(unittest.TestCase):
 
     def test_folder_map(self):
         out = run("skim.py", SKILL).stdout
-        self.assertIn("9 files", out)
+        self.assertIn("10 files", out)
         self.assertIn("count_tokens.py | ", out)
         self.assertIn("get_encoder", out)
 
@@ -385,6 +386,53 @@ class Documents(unittest.TestCase):
         self.assertIn("Error E42 means low pressure.", res.stdout)
         self.assertIn("may be a scan", res.stdout)
         self.assertIn("E42", self.skim("manual.pdf", "--show", "page 2"))
+
+    def test_find(self):
+        out = self.skim("report.docx", "--find", "total is|lease")
+        self.assertIn("The total is 48,200 EUR.", out)
+        self.assertIn("The lease ends on 30 June.", out)
+        self.assertIn("# Budget", out)
+        self.assertNotIn("Movers", out)
+        out = self.skim("orders.xlsx", "--find", ": 7,")
+        self.assertIn("columns: 1: id,customer,amount,date", out)
+        self.assertIn('8: 7,"Webb, Marcus",73.5,2025-03-08', out)
+        self.assertIn("no match", self.skim("report.docx", "--find", "zzz"))
+        self.assertIn("*", self.skim("report.docx", "--find", "a|(b") + "*")  # a broken pattern is not a crash
+
+    def test_find_in_a_folder(self):
+        res = run("skim.py", os.path.join(HERE, "samples"), "--find", "hire two|48,200")
+        self.assertIn("deck.pptx", res.stdout)
+        self.assertIn("report.docx", res.stdout)
+        self.assertNotIn("orders", res.stdout)
+
+    def test_find_keeps_rare_terms_when_there_are_many_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.txt")
+            with open(path, "w") as fh:
+                fh.write("".join("line %d about travel and other things\n" % i for i in range(300))
+                         + "Oslo limit is 75\n" + "travel: 1,240\n")
+            out = run("skim.py", path, "--find", "travel|oslo").stdout
+        self.assertIn("Oslo limit is 75", out)
+        self.assertIn("travel: 1,240", out)
+        self.assertIn("(travel: 301, oslo: 1)", out)
+        self.assertLess(len(out.split("\n")), 20)
+
+    def test_numbered_titles(self):
+        for line in ("3.2 Costs", "[7.1.0] (2021-05-21)", "Article 4", "12. Payment terms", "13.2 Exceptions"):
+            self.assertTrue(sk.NUMBERED.match(line), line)
+        for line in ("the limit is 3.2 percent", "5 eggs and milk", "- item 4", "", "It rose by 4.5% in May."):
+            self.assertFalse(sk.NUMBERED.match(line), line)
+
+    def test_outline_shows_whole_levels(self):
+        text = "# Book\n" + "".join("## Part %d\n" % i + "### Detail\ntext\n" * 12 for i in range(9))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.md")
+            with open(path, "w") as fh:
+                fh.write(text)
+            out = run("skim.py", path).stdout
+        self.assertIn("Part 8", out)
+        self.assertNotIn("Detail", out)
+        self.assertIn("108 entries omitted, all of them sub-headings", out)
 
     def test_damaged_files_give_a_message(self):
         with tempfile.TemporaryDirectory() as tmp:

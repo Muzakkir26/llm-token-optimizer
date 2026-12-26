@@ -6,7 +6,7 @@ PDF files also need `pip install pypdf`.
 
 | Script | What it does |
 |---|---|
-| `skim.py` | Outlines a file with line numbers, maps a folder, or prints one function or section by name |
+| `skim.py` | Finds facts in a file or folder, outlines it with line numbers, or prints one function or section |
 | `compress.py` | Shortens prose, logs and code comments, and reports the percentage saved |
 | `count_tokens.py` | Estimates tokens and cost for a file or folder |
 | `documents.py` | Gets the text out of Word, Excel, PowerPoint, PDF and Jupyter files, for the scripts above |
@@ -38,6 +38,21 @@ the usual amount. Without that run the total is -9%. With three runs per task, t
 Most of the saving came from the hook's session rules: the outline or log step was needed in only 1 of 30
 runs. Install the hook to get these results. See [benchmarks](benchmarks/README.md) for the method and raw data.
 
+### Word, Excel and PDF files
+
+Four questions about long documents that were not used while building the skill. All 84 runs were correct.
+
+| Question | Sonnet 5.6, without | With | Change | Haiku 5.5, change |
+|---|---|---|---|---|
+| Three clauses in a PDF contract | $0.098 | $0.042 | -57% | -54% |
+| Two decisions in Word meeting minutes | $0.047 | $0.031 | -33% | -45% |
+| Two invoices in an Excel file | $0.037 | $0.033 | -13% | -25% |
+| Two facts in PDF release notes | $0.054 | $0.037 | -32% | -57% |
+| **All questions** | **$0.236** | **$0.143** | **-39%** | **-49%** |
+
+These need the hook. Without it the change on Haiku was -14%, too uncertain to rely on, and Sonnet was not measured. A question that
+needs a calculation, or a list of every section, saves little.
+
 ## Compared with other skills
 
 A second, separate run of the same ten tasks, with four setups and three runs each. All 120 runs were correct.
@@ -67,6 +82,7 @@ Install `tiktoken` for closer token counts. Without it the scripts use a charact
 ```sh
 python llm-token-optimizer/scripts/skim.py src/
 python llm-token-optimizer/scripts/skim.py src/app.py --show main
+python llm-token-optimizer/scripts/skim.py contract.pdf --find "notice|interest|liability"
 npm test 2>&1 | python llm-token-optimizer/scripts/compress.py - --as log
 python llm-token-optimizer/scripts/compress.py notes.txt --level 2
 python llm-token-optimizer/scripts/count_tokens.py src/ --price 3
@@ -82,7 +98,7 @@ This adds three hooks to `~/.claude/settings.json` after making a backup. Use `-
 the current project, and `--uninstall` to remove them. Start a new session afterwards.
 
 - **Session start.** Adds five short working rules, about 150 tokens. If the project has Word, Excel, PowerPoint,
-  PDF or Jupyter files, it also says how to outline them.
+  PDF or Jupyter files, it also names them and says how to search them.
 - **Files over 200 lines.** The first full read, or plain `cat`, returns an outline. Repeating it returns the file.
 - **Build, test, install and log commands.** Output over 8,000 characters is shortened. Error and
   warning lines stay, and the full output is saved to a file. Diffs, `cat` and JSON are left alone.

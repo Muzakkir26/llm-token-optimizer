@@ -6,127 +6,80 @@ license: MIT
 
 # LLM Token Optimizer
 
-Get the same answer with fewer tokens. If a saving would drop a fact, a warning
-or a step the user needs, skip the saving.
+Get the same answer with fewer tokens. If a saving would drop a fact, a warning or a step the user
+needs, skip the saving. It is never a reason to skip a test or a check.
 
 ## Scripts
 
-Run them by path from this skill's folder. Do not read their source. `--help` lists the options.
+They are in this skill's `scripts` folder. Run them directly. Do not read their source or check `--help` first.
 
-| When | Run |
+| Need | Run |
 |---|---|
-| New folder or codebase | `python scripts/skim.py <folder>` |
-| Before opening a file over 200 lines | `python scripts/skim.py <file> [--max 60]` |
-| Word, Excel, PowerPoint, PDF or Jupyter file | `python scripts/skim.py <file>`, then `--lines 40-90` or `--show <name>` |
-| You need one function, class, key or section | `python scripts/skim.py <file> --show <name>` |
-| A command will print more than about 100 lines | `<command> 2>&1 \| python scripts/compress.py - --as log` |
-| Before putting long prose into a prompt or summary | `python scripts/compress.py <file or -> [--level 1\|2\|3]` |
-| Before a big task, or to find what is large | `python scripts/count_tokens.py <file, folder or -> [--model gpt\|claude] [--price USD]` |
-| The user asks where their tokens went (Claude Code) | `python scripts/audit.py [--last 5]` |
-| The user asks for this to happen automatically (Claude Code) | `python scripts/hook.py --install [--project]` |
+| A fact from a Word, Excel, PowerPoint, PDF or Jupyter file | `python scripts/skim.py <file or folder> --find "word1\|word2"` |
+| What a document, long file or folder holds | `python scripts/skim.py <file or folder>` |
+| One part of it | add `--show <function, section or sheet>` or `--lines 40-90` |
+| Output over about 100 lines | `<command> 2>&1 \| python scripts/compress.py - --as log` |
+| Shorter prose for a prompt or summary | `python scripts/compress.py <file or ->` ([levels](references/compress.md)) |
+| Token count and cost | `python scripts/count_tokens.py <file, folder or ->` |
+| Where this user's tokens went (Claude Code) | `python scripts/audit.py [--last 5]` |
+| Make this automatic (Claude Code), only if the user asks | `python scripts/hook.py --install` |
 
-Only install the hook when the user asks, because it edits their settings file. If a message starting
-with `llm-token-optimizer:` replaces a file, read the ranges you need, or repeat the Read to get the whole file.
-
-Document line numbers refer to the extracted text, so use `--lines`, not Read. PDF needs `pip install pypdf`
-or `pdftotext`: ask before installing. Pictures, charts and scanned pages have no text. If the answer may be in
-one, open the page itself.
-
-`compress.py` levels (default 2):
-
-| Level | Prose | Logs and command output |
-|---|---|---|
-| 1 | Whitespace, repeated lines | Colour codes, exact repeats |
-| 2 | Adds filler, signatures, disclaimers | Adds runs of lines that differ only in numbers. Error and warning lines stay |
-| 3 | Keeps about half the sentences | Keeps errors and warnings with nearby lines, plus the start and end |
-
-- Code and data files get level 1 whatever you ask for.
-- Level 3 loses content. Use it for background reading, never for contracts, specs, instructions or anything you will quote.
-- If you only need to know what failed, use log level 3. Level 2 saves little unless the output repeats itself.
-- Log level 2 hides the middle of a run. If you are comparing the numbers in it, such as timings, use level 1.
-- A pipe hides the command's exit code. When success matters, put `set -o pipefail;` in front.
-- `compress.py` prints the whole result. To read a file yourself, `skim.py` costs less.
-- Never write compressed text back over the source file.
+- `--find` is a regular expression. Put every fact you need into one search.
+- Line numbers in documents refer to the extracted text, so use `--lines`, not Read.
+- Pictures, charts and scanned pages have no text. If the answer may be in one, open the page itself.
+- PDF needs `pip install pypdf` or `pdftotext`. Ask before installing.
+- If a message starting with `llm-token-optimizer:` replaces a file, read the ranges you need, or repeat the
+  Read to get the whole file.
 
 ## Output
 
-- Give the answer first.
-- No preamble, no filler, no closing recap.
-- Never repeat content the user already has. Point to it: "line 42", "step 3 above".
-- For code changes, show a diff or the changed lines, not the whole file.
-- Target lengths:
+Answer first. No preamble, filler or closing recap. Point to what the user already has ("line 42") instead
+of repeating it. If they ask for detail or a full file, give it.
 
 | Request | Length |
 |---|---|
 | Simple question | 1-3 sentences |
-| How-to | A list of up to 7 steps |
-| Code change | The diff plus 1-2 sentences |
-| Comparison | A table plus a one-line recommendation |
-| Report or analysis | As long as the user asked for, conclusion first |
-
-If the user asks for detail or a full file, give it.
+| How-to | Up to 7 steps |
+| Code change | The diff or changed lines, plus 1-2 sentences |
+| Comparison | A table and a one-line recommendation |
+| Report | What the user asked for, conclusion first |
 
 ## Input
 
-- Over 200 lines: run `skim.py` first, then read only the line ranges you need, or use `--show`.
-- Looking for one name or string: search for it and skip the outline.
-- Never re-read a file that has not changed.
-- When fetching a web page, ask for only the facts you need.
-- Limit large command output at the source: `head`, `tail`, `grep`, quiet flags, `--stat`.
+- Search for a name or string. Outline a file over 200 lines, then read only the ranges you need.
+- Never reread a file that has not changed.
+- Limit output at the source: narrow patterns, `head`, quiet flags, `--stat`.
 
 ## Work
 
-- Edit in place. Do not rewrite a file to change part of it.
-- Send independent tool calls together in one turn.
+- Edit in place, and send independent tool calls together in one turn.
 - Stop searching once every part of the answer has a source.
-- Do not start a sub-agent for work you can do inline. Each one loads its own context.
+- Do inline work yourself. Each sub-agent loads its own context.
 - If a wrong guess would mean redoing the task, ask one question first.
-
-Saving tokens is not a reason to skip a test or a check.
 
 ## Long context
 
-Once the conversation passes about 50k tokens, write a state summary and work from it instead of
-the earlier turns. Update it when something changes.
+Past about 50k tokens, write this summary, work from it, and update it when something changes:
 
 ```
 STATE
 Goal: <one line>
-Decisions: <choice and reason, one line each>
+Decisions: <choice and reason>
 Open: <what is left>
 Key facts: <paths, IDs, names, numbers, commands, copied exactly>
 ```
 
 ## Token budget
 
-Before a big task (a whole folder, a file over 1,000 lines, or the same prompt run many times):
-
-1. Run `count_tokens.py` on the input.
-2. Compare the approaches, for example:
-
-| Approach | Rough input cost |
-|---|---|
-| Read everything | the full count |
-| Map the folder, then skim and read ranges | up to 60 lines per call, plus the ranges |
-| Search, then read around the matches | the matches, plus the ranges |
-| Compress at level 2, then read | the "after" count it prints |
-
-3. Pick the cheapest one that still answers the question. If even that is large, tell the user the
-   estimate before you start.
-
-A file you read stays in context and is sent again on every later turn. Over 20 turns, a 10k-token
-file adds about 200k input tokens, although cached tokens are billed at a lower rate.
-
-The counts are estimates. The script prints the method it used.
+Before a whole folder, a file over 1,000 lines, or a prompt that runs many times, run `count_tokens.py` and pick
+the cheapest approach that still answers: search, then outline and ranges, then compress, then read it all.
+What you read is sent again on every later turn. If even the cheapest is large, tell the user first.
 
 ## Building an AI app?
 
-Read [references/techniques.md](references/techniques.md) for caching, retrieval, prompt compression,
-model routing, structured output and output limits. Skip it for other tasks.
+Read [references/techniques.md](references/techniques.md) for caching, retrieval, routing and output limits.
 
 ## Final checklist
 
-- Can any sentence be cut without losing meaning?
-- Is the answer in the first line?
-- Did I repeat anything the user already has?
+- Is the answer in the first line, with nothing repeated or left to cut?
 - Are all numbers, names, warnings and caveats still there?

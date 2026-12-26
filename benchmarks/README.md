@@ -12,10 +12,8 @@
 - **Version.** Both sets of runs used the skill as it was at commit 56c7844, before it could read documents and before
   the hook checked permission rules. Document files were not
   part of it.
-- **Documents.** A small later check on Claude Haiku 5.5 asked one question each about a Word, Excel and PDF file, four
-  runs per side. All 24 answers were correct. Cost changed by -17%, +6% and -3%, which is too few runs to be sure of.
-- **Limits.** One model, three runs per task, short tasks. It does not measure long sessions, other models or
-  the skill without its hook.
+- **Second model.** On Haiku 5.5 the same ten tasks, four runs per side, cost 6% less with the skill (95% interval -12% to 0%).
+- **Limits.** Few runs per task, short tasks. It does not measure long sessions.
 
 ## Comparison with other skills
 
@@ -26,6 +24,14 @@ skill was also put in `CLAUDE.md` so that it always applied.
 Ranges are 95% intervals for total cost against no skill: this skill -15% to -9%, another skill -3% to +4%,
 earlier skill -6% to +14%. The last is wide because one of its runs read the whole handbook. Without that
 run it is -4%. The author of this skill ran the comparison and chose the tasks, so check it yourself.
+
+## Documents
+
+`documents.csv` holds 84 runs on four made-up or converted files of about 680 to 2,300 lines, with search terms and answers
+fixed before the runs. An earlier round of questions gave -6% on Sonnet and -38% on Haiku. It led to two fixes, shorter
+outlines and section titles in PDF results, so new files and questions were written for the final round shown here.
+95% intervals: Sonnet with the hook -41% to -37%, Haiku with the hook -54% to -44%, Haiku with the skill only
+-27% to +2%. The files are clean text, so expect less from scans and complex layouts.
 
 ## Run it again
 
