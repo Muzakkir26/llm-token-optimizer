@@ -65,7 +65,26 @@ conversation, and every later question pays for that text again. For calculation
 
 ## Compared with other skills
 
-A second, separate run of the same ten tasks, with four setups and three runs each. All 120 runs were correct.
+### another skill
+
+another skill 5.1.0, installed as its Claude Code plugin. The seven tasks were new to both
+tools: a bug fix, a long log, a code question, a real PDF and three "explain this" questions. Costs are against no skill.
+
+| Test | This skill, Sonnet 5.6 | another skill plugin, Sonnet 5.6 | This skill, Haiku 5.5 | another skill plugin, Haiku 5.5 |
+|---|---|---|---|---|
+| Seven separate tasks | **-21%** | +9% | **-19%** | +9% |
+| One chat with ten "explain this" questions | **-39%** | -23% | -20% | -21% |
+
+another skill writes the shortest answers: 37% to 45% fewer output tokens on the seven tasks, against 24% to 35% here. Its rules and
+its 22 skills cost more at the start of each session, so it pays off in long chats and not in short tasks.
+
+**Not tested:** another skill's full program, which passes all Claude traffic through a local proxy to shrink what Claude reads.
+Its authors report 42.9% lower cost on their own 32 tasks. That is a different and larger tool. See
+[the benchmark notes](benchmarks/README.md#another skill) for a partial test of its engine and for the limits.
+
+### Prompt-only skills
+
+An earlier run of the first ten tasks above, with four setups and three runs each. All 120 runs were correct.
 
 | Setup | Total cost | Compared with no skill |
 |---|---|---|
@@ -73,9 +92,6 @@ A second, separate run of the same ten tasks, with four setups and three runs ea
 | No skill | $0.645 | |
 | another skill | $0.653 | about the same |
 | An earlier rules-only skill | $0.670 | about the same |
-
-another skill shortens replies, and its author's tests measured reply length. This test measures the cost of
-whole tasks, where replies are a small part. Larger projects such as another skill were not tested.
 
 ## Install
 

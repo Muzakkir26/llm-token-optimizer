@@ -20,6 +20,7 @@ Environment: LLM_TOKEN_OPTIMIZER_OFF=1 turns it off, LLM_TOKEN_OPTIMIZER_LINES (
 LLM_TOKEN_OPTIMIZER_CHARS (default 8000) set the limits for files and command output.
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -39,7 +40,8 @@ RULES = """Working rules for this session, to save tokens without losing quality
 - Do independent steps in one turn: combine shell commands and send tool calls together.
 - Search first, then read only the ranges you need. Do not print files or output you will not use.
 - Edit in place. Do not reread a file after a successful edit.
-- Reply with the answer first and stop when it is covered. No step-by-step recap, and nothing the user already has.
+- Reply with the answer first, in short plain sentences, and stop when it is covered. Leave out background, examples,
+  options and offers nobody asked for, recaps, and anything the user already has.
 - Keep every test, check, warning and caveat that matters."""
 CACHE = os.path.join(os.path.expanduser("~"), ".cache", "llm-token-optimizer")
 SKIP_EXTS = {".pdf", ".ipynb", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
@@ -165,7 +167,7 @@ def before_read(event):
 def outline_cats(event, command, stdout):
     """Swap each long file printed by a plain `cat file` for its outline."""
     folders = [event.get("cwd") or os.getcwd()]
-    for m in re.finditer(r"(?:^|[;&\n(])\s*(cd|cat)\s+([^;&|<>()\n]+?)\s*(?=$|[;)\n]|&&|\|\|)", command):
+    for m in re.finditer(r"(?:^|[;&\n(])\s*(cd|cat|nl)\s+([^;&|<>()\n]+?)\s*(?=$|[;)\n]|&&|\|\|)", command):
         try:
             names = shlex.split(m.group(2))
         except ValueError:
@@ -173,6 +175,13 @@ def outline_cats(event, command, stdout):
         if m.group(1) == "cd":
             folders.insert(0, os.path.join(folders[0], os.path.expanduser(names[0])))
             continue
+        flags = "".join(n[1:] for n in names if re.fullmatch(r"-[A-Za-z]+", n))
+        if flags not in (("", "n") if m.group(1) == "cat" else ("ba",)):
+            continue
+        numbered, before = m.group(1) == "nl" or flags == "n", 0
+        names = [n for n in names if n[0] != "-"]
+        names = [g for n in names for g in (sorted(glob.glob(n if os.path.isabs(n) else os.path.join(folders[0], n)))
+                                            if re.search(r"[*?]", n) else [n])]
         for name in names:
             if os.name == "nt":  # Git Bash writes C:\ as /c/
                 name = re.sub(r"^/([A-Za-z])/", r"\1:/", name)
@@ -181,7 +190,13 @@ def outline_cats(event, command, stdout):
             if not path or os.path.getsize(path) > MAX_BYTES:
                 continue
             with open(path, encoding="utf-8", errors="replace", newline="") as fh:
-                text = fh.read().strip("\r\n")  # Claude Code trims blank lines around output
+                text = fh.read()
+            if numbered:  # the way cat -n and nl -ba print it
+                rows = text.replace("\r\n", "\n").split("\n")
+                rows = rows[:-1] if rows[-1] == "" else rows
+                text = "\n".join("%6d\t%s" % (before + n, row) for n, row in enumerate(rows, 1)).strip()
+                before += len(rows)
+            text = text.strip("\r\n")  # Claude Code trims blank lines around output
             if text not in stdout:  # Windows line endings may be gone from the output
                 text = text.replace("\r\n", "\n")
             # Only swap text that is really there, so other output is never touched.

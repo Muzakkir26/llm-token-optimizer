@@ -44,6 +44,28 @@ they are compared with.
 **Correction.** The four-question session was first published with costs that were too high on both sides, because a resumed
 session reports a running total and the script added those up. The tables and files now use the right figures.
 
+## another skill
+
+`another skill.csv` holds 446 runs against another skill 5.1.0 (commit 95227c7). The plugin ran with its default settings, and its rules
+were confirmed to load.
+
+| Final round, cost against no skill | Sonnet 5.6, 3 runs per task | Haiku 5.5, 5 runs per task |
+|---|---|---|
+| This skill | -21% (-28 to -14) | -19% (-24 to -15) |
+| another skill plugin | +9% (+1 to +16) | +9% (+3 to +15) |
+| another skill engine stand-in | -11% (-18 to -4) | -5% (-10 to 0) |
+
+- **Stand-in.** another skill's proxy was not run, because it handles the user's Claude login. Instead its trim-2 engine was
+  built from source and connected to Read and Bash results through a small hook. This leaves out other parts of the
+  proxy, so do not read it as the result of the full program.
+- **Rounds.** A first round on 17 earlier tasks (Haiku) gave -20% for this skill and +24% for the plugin. It led to two changes
+  here: a tighter rule for short answers, which saved a further 5% (95% interval 2% to 8%), and outlines for `cat -n`.
+  The skill was then frozen, and the final round used seven new tasks.
+- **Quality.** All bug fixes, log, code and PDF answers were right with every setup. Three CORS explanations and one
+  about pooling left out one of four expected points: one with this skill and three with another skill.
+- **Limits.** The chat was run twice per side on Sonnet and four times on Haiku. The author of this skill chose the tasks.
+- **Other results.** Everything else in this folder was measured before the two changes above.
+
 ## Run it again
 
 It uses your Claude account: the original 60 runs cost $4.39. `BUDGET` in `bench.py` stops new runs at $13.50.

@@ -289,6 +289,23 @@ class Hook(unittest.TestCase):
         for command in ("cat big.py | grep def", "cat big.py > x", "sed -n 1,400p big.py", "cat gone.py"):
             self.assertIsNone(self.send(dict(self.bash(command, text), cwd=self.home, session_id=command)), command)
 
+    def test_cat_with_line_numbers_and_wildcards(self):
+        rows = ["def f%d(a):" % (i // 5) if i % 5 == 0 else "    value_%d = a + %d" % (i, i) for i in range(400)]
+        path = os.path.join(self.home, "big.py")
+        with open(path, "w") as fh:
+            fh.write("\n".join(rows) + "\n")
+        plain, numbered = "\n".join(rows), "\n".join("%6d\t%s" % (n, r) for n, r in enumerate(rows, 1))
+        for i, (command, body) in enumerate((("cat -n big.py", numbered), ("nl -ba big.py && ls", numbered.strip() + "\nbig.py"),
+                                             ("cat *.py", plain))):
+            event = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "w%d" % i, "cwd": self.home,
+                     "tool_input": {"command": command}, "tool_response": {"stdout": body, "stderr": ""}}
+            out = self.send(event)
+            self.assertIsNotNone(out, command)
+            text = json.dumps(out)
+            self.assertIn("here is its outline instead", text)
+            self.assertNotIn("value_399", text)
+            self.assertIsNone(self.send(event), "asking again shows the file")
+
     def test_plugin_stays_quiet_when_installed_by_hand(self):
         event = {"hook_event_name": "SessionStart", "source": "startup", "cwd": self.home}
         plugin = {"CLAUDE_PLUGIN_ROOT": "/x", "CLAUDE_PROJECT_DIR": self.home}

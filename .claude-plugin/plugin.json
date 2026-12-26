@@ -1,6 +1,6 @@
 {
   "name": "llm-token-optimizer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Cuts input and output tokens without lowering answer quality. Searches documents, outlines long files and shortens long logs automatically.",
   "author": {"name": "Muzakkir26"},
   "repository": "https://github.com/Muzakkir26/llm-token-optimizer",
