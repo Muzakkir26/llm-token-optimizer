@@ -11,6 +11,31 @@ assistant and five scripts that need only Python 3.9 or later.
 | `hook.py` | Makes Claude Code apply `skim.py` and `compress.py` automatically |
 | `audit.py` | Shows where the tokens went in a Claude Code session and what was avoidable |
 
+## Results
+
+Ten tasks, three runs each with and without the skill and its hook, on Claude Sonnet 5.6 in Claude Code.
+Every run, on both sides, gave a correct result by automatic checks.
+
+| Task | Without | With | Change |
+|---|---|---|---|
+| Three facts from a long handbook | $0.089 | $0.041 | -54% |
+| Question across many source files | $0.088 | $0.044 | -50% |
+| Three facts from a long changelog | $0.048 | $0.036 | -24% |
+| Bug fix, CSV module | $0.070 | $0.056 | -21% |
+| Long build log | $0.049 | $0.044 | -11% |
+| Four-question session | $0.181 | $0.175 | -3% |
+| Failing test suite | $0.058 | $0.058 | -1% |
+| Write docs from code | $0.074 | $0.076 | +3% |
+| Long server log | $0.070 | $0.072 | +4% |
+| Bug fix, argument parser | $0.063 | $0.074 | +16% |
+| **All tasks** | **$0.790** | **$0.674** | **-15%** |
+
+The 95% interval for the total is -23% to -7%. One baseline run read the whole handbook and cost four times
+the usual amount. Without that run the total is -9%. With three runs per task, treat single rows as rough.
+
+Most of the saving came from the hook's session rules: the outline or log step was needed in only 1 of 30
+runs. Install the hook to get these results. See [benchmarks](benchmarks/README.md) for the method and raw data.
+
 ## Install
 
 Upload `token-saver.skill` in the Skills settings of the Claude app, or copy the `token-saver`

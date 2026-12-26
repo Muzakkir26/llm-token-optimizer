@@ -1,2 +1,8 @@
 __pycache__/
 *.pyc
+benchmarks/T/
+benchmarks/runs/
+benchmarks/sanity/
+benchmarks/node_modules/
+benchmarks/package*.json
+benchmarks/*.jsonl
