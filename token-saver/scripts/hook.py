@@ -174,12 +174,16 @@ def outline_cats(event, command, stdout):
             folders.insert(0, os.path.join(folders[0], os.path.expanduser(names[0])))
             continue
         for name in names:
+            if os.name == "nt":  # Git Bash writes C:\ as /c/
+                name = re.sub(r"^/([A-Za-z])/", r"\1:/", name)
             path = next((p for p in (os.path.normpath(os.path.join(f, os.path.expanduser(name))) for f in folders)
                          if os.path.isfile(p)), None)
             if not path or os.path.getsize(path) > MAX_BYTES:
                 continue
             with open(path, encoding="utf-8", errors="replace", newline="") as fh:
                 text = fh.read().strip("\n")  # Claude Code trims blank lines around output
+            if text not in stdout:  # Windows line endings may be gone from the output
+                text = text.replace("\r\n", "\n")
             # Only swap text that is really there, so other output is never touched.
             if text and text in stdout:
                 note = outline_for(event, path, "Print the ranges you need with sed -n 'A,Bp'. If you do need the "

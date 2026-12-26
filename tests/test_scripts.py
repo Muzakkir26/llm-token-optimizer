@@ -281,6 +281,10 @@ class Hook(unittest.TestCase):
         with open(self.big, "w") as fh:
             fh.write("\n\n" + text)
         self.assertIsNotNone(self.send(dict(self.bash("cat big.py", text.strip()), cwd=self.home, session_id="blank")))
+        with open(self.big, "w", newline="") as fh:
+            fh.write(text.replace("\n", "\r\n"))
+        for n, shown in enumerate((text, text.replace("\n", "\r\n"))):
+            self.assertIsNotNone(self.send(dict(self.bash("cat big.py", shown), cwd=self.home, session_id="crlf%d" % n)))
         for command in ("cat big.py | grep def", "cat big.py > x", "sed -n 1,400p big.py", "cat gone.py"):
             self.assertIsNone(self.send(dict(self.bash(command, text), cwd=self.home, session_id=command)), command)
 
