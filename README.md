@@ -1,7 +1,7 @@
 # LLM Token Optimizer
 
 A Claude skill that cuts token use without lowering answer quality. It has working rules for the
-assistant and seven scripts that need only Python 3.9 or later.
+assistant and eight scripts that need only Python 3.9 or later.
 PDF files also need `pip install pypdf`.
 
 | Script | What it does |
@@ -11,7 +11,8 @@ PDF files also need `pip install pypdf`.
 | `compress.py` | Shortens prose, logs and code comments, and reports the percentage saved |
 | `count_tokens.py` | Estimates tokens and cost for a file or folder |
 | `documents.py` | Gets the text out of Word, Excel, PowerPoint, PDF and Jupyter files, for the scripts above |
-| `hook.py` | Makes Claude Code apply `skim.py` and `compress.py` automatically |
+| `tidy.py` | Turns JSON records into a table with the same data |
+| `hook.py` | Makes Claude Code apply `skim.py`, `compress.py` and `tidy.py` automatically |
 | `audit.py` | Shows where the tokens went in a Claude Code session and what was avoidable |
 
 ## Results
@@ -63,35 +64,15 @@ These need the hook. With the skill alone, the same questions cost about 21% les
 The chat was run twice per side on Sonnet and three times on Haiku. The skill keeps less text in the
 conversation, and every later question pays for that text again. For calculations in a spreadsheet the skill alone, without the hook, costs slightly more.
 
-## Compared with other skills
+### New tasks and connected apps
 
-### another skill
+Costs are against no skill. The first two rows used tasks written after the skill was frozen.
 
-another skill 5.1.0, installed as its Claude Code plugin. The seven tasks were new to both
-tools: a bug fix, a long log, a code question, a real PDF and three "explain this" questions. Costs are against no skill.
-
-| Test | This skill, Sonnet 5.6 | another skill plugin, Sonnet 5.6 | This skill, Haiku 5.5 | another skill plugin, Haiku 5.5 |
-|---|---|---|---|---|
-| Seven separate tasks | **-21%** | +9% | **-19%** | +9% |
-| One chat with ten "explain this" questions | **-39%** | -23% | -20% | -21% |
-
-another skill writes the shortest answers: 37% to 45% fewer output tokens on the seven tasks, against 24% to 35% here. Its rules and
-its 22 skills cost more at the start of each session, so it pays off in long chats and not in short tasks.
-
-**Not tested:** another skill's full program, which passes all Claude traffic through a local proxy to shrink what Claude reads.
-Its authors report 42.9% lower cost on their own 32 tasks. That is a different and larger tool. See
-[the benchmark notes](benchmarks/README.md#another skill) for a partial test of its engine and for the limits.
-
-### Prompt-only skills
-
-An earlier run of the first ten tasks above, with four setups and three runs each. All 120 runs were correct.
-
-| Setup | Total cost | Compared with no skill |
+| Test | Sonnet 5.6 | Haiku 5.5 |
 |---|---|---|
-| **This skill, with its hook** | **$0.550** | **-15%** |
-| No skill | $0.645 | |
-| another skill | $0.653 | about the same |
-| An earlier rules-only skill | $0.670 | about the same |
+| Seven new tasks: a bug fix, a log, a code question, a real PDF and three "explain this" questions | **-21%** | **-19%** |
+| One chat with ten "explain this" questions | **-39%** | **-20%** |
+| A question about data from a connected app (MCP) | **-38%** | **-31%** |
 
 ## Install
 
@@ -131,11 +112,13 @@ python ~/.claude/skills/llm-token-optimizer/scripts/hook.py --install
 This adds three hooks to `~/.claude/settings.json` after making a backup. Use `--project` to change only
 the current project, and `--uninstall` to remove them. Start a new session afterwards.
 
-- **Session start.** Adds five short working rules, about 150 tokens. If the project has Word, Excel, PowerPoint,
+- **Session start.** Adds five short working rules, about 140 tokens. If the project has Word, Excel, PowerPoint,
   PDF or Jupyter files, it also names them and says how to search them.
-- **Files over 200 lines.** The first full read, or plain `cat`, returns an outline. Repeating it returns the file.
+- **Files over 200 lines.** The first full read, or plain `cat` with or without line numbers, returns an outline. Repeating it returns the file.
 - **Build, test, install and log commands.** Output over 8,000 characters is shortened. Error and
-  warning lines stay, and the full output is saved to a file. Diffs, `cat` and JSON are left alone.
+  warning lines stay, and the full output is saved to a file. Diffs are left alone.
+- **Data from connected apps and commands.** JSON over 3,000 characters becomes a table with every value kept. In searches,
+  lines over 2,000 characters are cut around the match.
 
 Commands that exit with an error are not shortened. If the hook itself fails, the call goes ahead as
 normal. Files outside the project, and files covered by a deny or ask rule for Read, are left to Claude

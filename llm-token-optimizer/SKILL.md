@@ -20,6 +20,7 @@ They are in this skill's `scripts` folder. Run them directly. Do not read their 
 | What a document, long file or folder holds | `python scripts/skim.py <file or folder>` |
 | One part of it | add `--show <function, section or sheet>` or `--lines 40-90` |
 | Output over about 100 lines | `<command> 2>&1 \| python scripts/compress.py - --as log` |
+| JSON with many records, as a table with the same data | `<command> \| python scripts/tidy.py -` |
 | Shorter prose for a prompt or summary | `python scripts/compress.py <file or ->` ([levels](references/compress.md)) |
 | Token count and cost | `python scripts/count_tokens.py <file, folder or ->` |
 | Where this user's tokens went (Claude Code) | `python scripts/audit.py [--last 5]` |

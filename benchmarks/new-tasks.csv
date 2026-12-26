@@ -1,0 +1,206 @@
+round,task,setup,model,run,cost_usd,score
+new tasks,explain CORS,llm-token-optimizer,Sonnet 5.6,1,0.02567,1.0
+new tasks,explain EXPLAIN,llm-token-optimizer,Sonnet 5.6,1,0.02786,1.0
+new tasks,explain pooling,llm-token-optimizer,Sonnet 5.6,1,0.02714,1.0
+new tasks,explain CORS,no skill,Sonnet 5.6,1,0.02788,1.0
+new tasks,bug fix,llm-token-optimizer,Sonnet 5.6,1,0.07342,1.0
+new tasks,cluster log,llm-token-optimizer,Sonnet 5.6,1,0.07217,1.0
+new tasks,code question,no skill,Sonnet 5.6,1,0.05378,1.0
+new tasks,explain pooling,no skill,Sonnet 5.6,1,0.03167,1.0
+new tasks,real PDF,no skill,Sonnet 5.6,1,0.04583,1.0
+new tasks,real PDF,llm-token-optimizer,Sonnet 5.6,1,0.03108,1.0
+new tasks,real PDF,no skill,Sonnet 5.6,2,0.03401,1.0
+new tasks,cluster log,no skill,Sonnet 5.6,1,0.08378,1.0
+new tasks,code question,llm-token-optimizer,Sonnet 5.6,1,0.03588,1.0
+new tasks,explain EXPLAIN,no skill,Sonnet 5.6,1,0.02829,1.0
+new tasks,bug fix,no skill,Sonnet 5.6,1,0.07444,1.0
+new tasks,real PDF,llm-token-optimizer,Sonnet 5.6,2,0.03119,1.0
+new tasks,explain pooling,no skill,Sonnet 5.6,2,0.03138,1.0
+new tasks,bug fix,no skill,Sonnet 5.6,2,0.07775,1.0
+new tasks,explain CORS,no skill,Sonnet 5.6,2,0.02729,1.0
+new tasks,code question,no skill,Sonnet 5.6,2,0.05283,1.0
+new tasks,explain CORS,llm-token-optimizer,Sonnet 5.6,2,0.02415,0.75
+new tasks,explain pooling,llm-token-optimizer,Sonnet 5.6,2,0.02777,1.0
+new tasks,cluster log,no skill,Sonnet 5.6,2,0.07214,1.0
+new tasks,code question,llm-token-optimizer,Sonnet 5.6,2,0.04623,1.0
+new tasks,explain EXPLAIN,llm-token-optimizer,Sonnet 5.6,2,0.02529,1.0
+new tasks,cluster log,llm-token-optimizer,Sonnet 5.6,2,0.04326,1.0
+new tasks,explain EXPLAIN,no skill,Sonnet 5.6,2,0.02946,1.0
+new tasks,code question,llm-token-optimizer,Sonnet 5.6,3,0.0359,1.0
+new tasks,explain EXPLAIN,no skill,Sonnet 5.6,3,0.02864,1.0
+new tasks,bug fix,llm-token-optimizer,Sonnet 5.6,2,0.05859,1.0
+new tasks,real PDF,no skill,Sonnet 5.6,3,0.03003,1.0
+new tasks,explain EXPLAIN,llm-token-optimizer,Sonnet 5.6,3,0.02572,1.0
+new tasks,explain CORS,no skill,Sonnet 5.6,3,0.03393,1.0
+new tasks,explain pooling,llm-token-optimizer,Sonnet 5.6,3,0.02765,1.0
+new tasks,bug fix,no skill,Sonnet 5.6,3,0.07657,1.0
+new tasks,code question,no skill,Sonnet 5.6,3,0.05371,1.0
+new tasks,real PDF,llm-token-optimizer,Sonnet 5.6,3,0.03133,1.0
+new tasks,cluster log,no skill,Sonnet 5.6,3,0.11951,1.0
+new tasks,cluster log,llm-token-optimizer,Sonnet 5.6,3,0.06462,1.0
+new tasks,explain CORS,llm-token-optimizer,Sonnet 5.6,3,0.0262,1.0
+new tasks,bug fix,llm-token-optimizer,Sonnet 5.6,3,0.06591,1.0
+new tasks,explain pooling,no skill,Sonnet 5.6,3,0.03175,1.0
+new tasks,explain EXPLAIN,llm-token-optimizer,Haiku 5.5,1,0.00157,1.0
+new tasks,explain pooling,llm-token-optimizer,Haiku 5.5,1,0.0015,1.0
+new tasks,explain CORS,llm-token-optimizer,Haiku 5.5,1,0.00225,1.0
+new tasks,explain CORS,no skill,Haiku 5.5,1,0.00233,1.0
+new tasks,bug fix,llm-token-optimizer,Haiku 5.5,1,0.00444,1.0
+new tasks,code question,no skill,Haiku 5.5,1,0.00279,1.0
+new tasks,cluster log,llm-token-optimizer,Haiku 5.5,1,0.00694,1.0
+new tasks,real PDF,llm-token-optimizer,Haiku 5.5,1,0.00197,1.0
+new tasks,explain pooling,no skill,Haiku 5.5,1,0.00182,1.0
+new tasks,real PDF,no skill,Haiku 5.5,1,0.00613,1.0
+new tasks,code question,llm-token-optimizer,Haiku 5.5,1,0.00235,1.0
+new tasks,real PDF,no skill,Haiku 5.5,2,0.0046,1.0
+new tasks,explain EXPLAIN,no skill,Haiku 5.5,1,0.0019,1.0
+new tasks,cluster log,no skill,Haiku 5.5,1,0.00645,1.0
+new tasks,bug fix,no skill,Haiku 5.5,1,0.00535,1.0
+new tasks,real PDF,llm-token-optimizer,Haiku 5.5,2,0.00203,1.0
+new tasks,explain pooling,no skill,Haiku 5.5,2,0.00173,1.0
+new tasks,bug fix,no skill,Haiku 5.5,2,0.00568,1.0
+new tasks,code question,no skill,Haiku 5.5,2,0.00292,1.0
+new tasks,cluster log,no skill,Haiku 5.5,2,0.00727,1.0
+new tasks,explain pooling,llm-token-optimizer,Haiku 5.5,2,0.00149,1.0
+new tasks,explain CORS,no skill,Haiku 5.5,2,0.00207,1.0
+new tasks,code question,llm-token-optimizer,Haiku 5.5,2,0.00234,1.0
+new tasks,explain CORS,llm-token-optimizer,Haiku 5.5,2,0.00212,1.0
+new tasks,explain EXPLAIN,llm-token-optimizer,Haiku 5.5,2,0.00148,1.0
+new tasks,explain EXPLAIN,no skill,Haiku 5.5,2,0.00165,1.0
+new tasks,code question,llm-token-optimizer,Haiku 5.5,3,0.00236,1.0
+new tasks,explain EXPLAIN,no skill,Haiku 5.5,3,0.00161,1.0
+new tasks,cluster log,llm-token-optimizer,Haiku 5.5,2,0.00568,1.0
+new tasks,explain EXPLAIN,llm-token-optimizer,Haiku 5.5,3,0.00146,1.0
+new tasks,bug fix,no skill,Haiku 5.5,3,0.00512,1.0
+new tasks,explain CORS,no skill,Haiku 5.5,3,0.00251,1.0
+new tasks,bug fix,llm-token-optimizer,Haiku 5.5,2,0.00585,1.0
+new tasks,real PDF,no skill,Haiku 5.5,3,0.00551,1.0
+new tasks,explain pooling,llm-token-optimizer,Haiku 5.5,3,0.00149,1.0
+new tasks,real PDF,llm-token-optimizer,Haiku 5.5,3,0.00191,1.0
+new tasks,code question,no skill,Haiku 5.5,3,0.00279,1.0
+new tasks,cluster log,llm-token-optimizer,Haiku 5.5,3,0.00497,1.0
+new tasks,cluster log,no skill,Haiku 5.5,3,0.00649,1.0
+new tasks,bug fix,llm-token-optimizer,Haiku 5.5,3,0.0048,1.0
+new tasks,explain pooling,no skill,Haiku 5.5,3,0.0017,1.0
+new tasks,explain CORS,llm-token-optimizer,Haiku 5.5,3,0.00197,1.0
+new tasks,explain pooling,no skill,Haiku 5.5,4,0.00167,1.0
+new tasks,explain CORS,no skill,Haiku 5.5,4,0.00219,1.0
+new tasks,code question,llm-token-optimizer,Haiku 5.5,4,0.00238,1.0
+new tasks,code question,no skill,Haiku 5.5,4,0.00287,1.0
+new tasks,explain EXPLAIN,no skill,Haiku 5.5,4,0.00186,1.0
+new tasks,explain CORS,llm-token-optimizer,Haiku 5.5,4,0.00232,1.0
+new tasks,real PDF,llm-token-optimizer,Haiku 5.5,4,0.0019,1.0
+new tasks,explain EXPLAIN,llm-token-optimizer,Haiku 5.5,4,0.00151,1.0
+new tasks,real PDF,no skill,Haiku 5.5,4,0.00567,1.0
+new tasks,bug fix,no skill,Haiku 5.5,4,0.00613,1.0
+new tasks,explain pooling,llm-token-optimizer,Haiku 5.5,4,0.00157,1.0
+new tasks,cluster log,no skill,Haiku 5.5,4,0.00511,1.0
+new tasks,explain EXPLAIN,llm-token-optimizer,Haiku 5.5,5,0.00154,1.0
+new tasks,bug fix,llm-token-optimizer,Haiku 5.5,4,0.00599,1.0
+new tasks,cluster log,llm-token-optimizer,Haiku 5.5,4,0.00568,1.0
+new tasks,explain CORS,llm-token-optimizer,Haiku 5.5,5,0.00285,1.0
+new tasks,cluster log,llm-token-optimizer,Haiku 5.5,5,0.00539,1.0
+new tasks,real PDF,llm-token-optimizer,Haiku 5.5,5,0.0019,1.0
+new tasks,real PDF,no skill,Haiku 5.5,5,0.00533,1.0
+new tasks,explain pooling,no skill,Haiku 5.5,5,0.00184,1.0
+new tasks,cluster log,no skill,Haiku 5.5,5,0.00519,1.0
+new tasks,bug fix,no skill,Haiku 5.5,5,0.00531,1.0
+new tasks,explain EXPLAIN,no skill,Haiku 5.5,5,0.00184,1.0
+new tasks,explain pooling,llm-token-optimizer,Haiku 5.5,5,0.00156,1.0
+new tasks,explain CORS,no skill,Haiku 5.5,5,0.00203,1.0
+new tasks,code question,llm-token-optimizer,Haiku 5.5,5,0.00268,1.0
+new tasks,code question,no skill,Haiku 5.5,5,0.0031,1.0
+new tasks,bug fix,llm-token-optimizer,Haiku 5.5,5,0.00538,1.0
+ten-question chat,chat,llm-token-optimizer,Sonnet 5.6,1,0.08586,1.0
+ten-question chat,chat,llm-token-optimizer,Sonnet 5.6,2,0.07669,1.0
+ten-question chat,chat,no skill,Sonnet 5.6,1,0.13134,1.0
+ten-question chat,chat,no skill,Sonnet 5.6,2,0.13661,1.0
+ten-question chat,chat,llm-token-optimizer,Haiku 5.5,1,0.00812,1.0
+ten-question chat,chat,llm-token-optimizer,Haiku 5.5,3,0.0086,1.0
+ten-question chat,chat,llm-token-optimizer,Haiku 5.5,4,0.00825,1.0
+ten-question chat,chat,llm-token-optimizer,Haiku 5.5,2,0.00977,1.0
+ten-question chat,chat,no skill,Haiku 5.5,4,0.01137,1.0
+ten-question chat,chat,no skill,Haiku 5.5,2,0.01104,1.0
+ten-question chat,chat,no skill,Haiku 5.5,1,0.01053,1.0
+ten-question chat,chat,no skill,Haiku 5.5,3,0.01059,1.0
+app data,search with bundled files,no skill,Sonnet 5.6,1,0.02997,1.0
+app data,search with bundled files,version 1.2,Sonnet 5.6,1,0.02863,1.0
+app data,search with bundled files,version 1.1,Sonnet 5.6,1,0.03133,1.0
+app data,connected app,version 1.2,Sonnet 5.6,1,0.0476,1.0
+app data,JSON from a command,version 1.2,Sonnet 5.6,1,0.05197,1.0
+app data,connected app,no skill,Sonnet 5.6,1,0.07868,1.0
+app data,connected app,version 1.1,Sonnet 5.6,1,0.07761,1.0
+app data,JSON from a command,version 1.1,Sonnet 5.6,2,0.03803,1.0
+app data,search with bundled files,no skill,Sonnet 5.6,2,0.02763,1.0
+app data,JSON from a command,no skill,Sonnet 5.6,1,0.05367,1.0
+app data,search with bundled files,version 1.2,Sonnet 5.6,2,0.02831,1.0
+app data,search with bundled files,version 1.1,Sonnet 5.6,2,0.02859,1.0
+app data,connected app,version 1.1,Sonnet 5.6,2,0.0774,1.0
+app data,JSON from a command,version 1.1,Sonnet 5.6,1,0.05861,1.0
+app data,connected app,no skill,Sonnet 5.6,2,0.07623,1.0
+app data,JSON from a command,version 1.2,Sonnet 5.6,2,0.05818,1.0
+app data,connected app,version 1.2,Sonnet 5.6,2,0.04777,1.0
+app data,search with bundled files,version 1.1,Sonnet 5.6,3,0.02831,1.0
+app data,connected app,version 1.2,Sonnet 5.6,3,0.04784,1.0
+app data,JSON from a command,no skill,Sonnet 5.6,2,0.04079,1.0
+app data,search with bundled files,no skill,Sonnet 5.6,3,0.02772,1.0
+app data,search with bundled files,version 1.2,Sonnet 5.6,3,0.02896,1.0
+app data,JSON from a command,version 1.2,Sonnet 5.6,3,0.04538,1.0
+app data,JSON from a command,version 1.1,Sonnet 5.6,3,0.03816,1.0
+app data,connected app,version 1.1,Sonnet 5.6,3,0.07744,1.0
+app data,connected app,no skill,Sonnet 5.6,3,0.07593,1.0
+app data,JSON from a command,no skill,Sonnet 5.6,3,0.04462,1.0
+app data,search with bundled files,no skill,Haiku 5.5,1,0.00186,1.0
+app data,search with bundled files,version 1.1,Haiku 5.5,1,0.0018,1.0
+app data,connected app,no skill,Haiku 5.5,1,0.00433,1.0
+app data,search with bundled files,version 1.2,Haiku 5.5,1,0.00182,1.0
+app data,connected app,version 1.1,Haiku 5.5,1,0.00427,1.0
+app data,connected app,version 1.2,Haiku 5.5,1,0.00289,1.0
+app data,JSON from a command,version 1.1,Haiku 5.5,1,0.0029,1.0
+app data,JSON from a command,version 1.1,Haiku 5.5,2,0.00357,1.0
+app data,JSON from a command,version 1.2,Haiku 5.5,1,0.00359,1.0
+app data,JSON from a command,no skill,Haiku 5.5,1,0.00386,1.0
+app data,search with bundled files,no skill,Haiku 5.5,2,0.00173,1.0
+app data,connected app,no skill,Haiku 5.5,2,0.00417,1.0
+app data,connected app,version 1.1,Haiku 5.5,2,0.00424,1.0
+app data,search with bundled files,version 1.1,Haiku 5.5,2,0.00196,1.0
+app data,search with bundled files,version 1.2,Haiku 5.5,2,0.00175,1.0
+app data,JSON from a command,version 1.2,Haiku 5.5,2,0.00299,1.0
+app data,connected app,version 1.2,Haiku 5.5,2,0.00286,1.0
+app data,search with bundled files,no skill,Haiku 5.5,3,0.00173,1.0
+app data,search with bundled files,version 1.1,Haiku 5.5,3,0.00181,1.0
+app data,connected app,version 1.2,Haiku 5.5,3,0.00284,1.0
+app data,search with bundled files,version 1.2,Haiku 5.5,3,0.00182,1.0
+app data,search with bundled files,version 1.2,Haiku 5.5,4,0.00178,1.0
+app data,search with bundled files,no skill,Haiku 5.5,4,0.00173,1.0
+app data,connected app,version 1.1,Haiku 5.5,3,0.00438,1.0
+app data,JSON from a command,version 1.1,Haiku 5.5,3,0.0054,1.0
+app data,connected app,no skill,Haiku 5.5,3,0.00428,1.0
+app data,JSON from a command,version 1.2,Haiku 5.5,3,0.00347,1.0
+app data,JSON from a command,no skill,Haiku 5.5,3,0.00363,1.0
+app data,connected app,version 1.2,Haiku 5.5,4,0.00287,1.0
+app data,JSON from a command,no skill,Haiku 5.5,2,0.00581,1.0
+app data,search with bundled files,version 1.1,Haiku 5.5,4,0.00181,1.0
+app data,JSON from a command,no skill,Haiku 5.5,4,0.00343,1.0
+app data,connected app,no skill,Haiku 5.5,4,0.00418,1.0
+app data,connected app,no skill,Haiku 5.5,5,0.0042,1.0
+app data,search with bundled files,version 1.1,Haiku 5.5,5,0.00175,1.0
+app data,search with bundled files,version 1.2,Haiku 5.5,5,0.00176,1.0
+app data,connected app,version 1.1,Haiku 5.5,4,0.00409,1.0
+app data,connected app,version 1.1,Haiku 5.5,5,0.00423,1.0
+app data,JSON from a command,version 1.1,Haiku 5.5,4,0.00348,1.0
+app data,search with bundled files,no skill,Haiku 5.5,5,0.00173,1.0
+app data,connected app,version 1.2,Haiku 5.5,5,0.00285,1.0
+app data,JSON from a command,version 1.2,Haiku 5.5,4,0.00362,1.0
+app data,search with bundled files,no skill,Haiku 5.5,6,0.00175,1.0
+app data,connected app,no skill,Haiku 5.5,6,0.0042,1.0
+app data,JSON from a command,version 1.2,Haiku 5.5,5,0.0026,1.0
+app data,connected app,version 1.2,Haiku 5.5,6,0.00283,1.0
+app data,JSON from a command,version 1.1,Haiku 5.5,5,0.00371,1.0
+app data,search with bundled files,version 1.2,Haiku 5.5,6,0.0018,1.0
+app data,JSON from a command,version 1.1,Haiku 5.5,6,0.00309,1.0
+app data,search with bundled files,version 1.1,Haiku 5.5,6,0.00182,1.0
+app data,JSON from a command,no skill,Haiku 5.5,5,0.00597,1.0
+app data,JSON from a command,no skill,Haiku 5.5,6,0.0041,1.0
+app data,connected app,version 1.1,Haiku 5.5,6,0.00433,1.0
+app data,JSON from a command,version 1.2,Haiku 5.5,6,0.00347,1.0

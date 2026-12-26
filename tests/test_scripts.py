@@ -15,6 +15,7 @@ sys.dont_write_bytecode = True
 import compress as c  # noqa: E402
 import count_tokens as ct  # noqa: E402
 import skim as sk  # noqa: E402
+import tidy  # noqa: E402
 
 
 def run(script, *args, stdin=None, **kwargs):
@@ -177,7 +178,7 @@ class Skim(unittest.TestCase):
 
     def test_folder_map(self):
         out = run("skim.py", SKILL).stdout
-        self.assertIn("11 files", out)
+        self.assertIn("12 files", out)
         self.assertIn("count_tokens.py | ", out)
         self.assertIn("get_encoder", out)
 
@@ -305,6 +306,29 @@ class Hook(unittest.TestCase):
             self.assertIn("here is its outline instead", text)
             self.assertNotIn("value_399", text)
             self.assertIsNone(self.send(event), "asking again shows the file")
+
+    def test_json_from_commands_and_apps(self):
+        text = json.dumps([{"id": n, "name": "n%d" % n, "state": "open", "note": None} for n in range(90)], indent=2)
+
+        def bash(command, body=text):
+            return self.send({"hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "j", "cwd": self.home,
+                              "tool_input": {"command": command}, "tool_response": {"stdout": body, "stderr": ""}})
+        new = bash("curl -s https://example.com/items")["updatedToolOutput"]["stdout"]
+        self.assertLess(len(new), len(text) / 3)
+        self.assertIn('[89,"n89"]', new)
+        self.assertIsNone(bash("cat items.json"), "a printed file keeps its exact text")
+        app = {"hook_event_name": "PostToolUse", "tool_name": "mcp__crm__list", "session_id": "j", "cwd": self.home,
+               "tool_input": {}, "tool_response": [{"type": "text", "text": text}, {"type": "image", "data": "x"}]}
+        out = self.send(app)["updatedToolOutput"]
+        self.assertIn('[89,"n89"]', out[0]["text"])
+        self.assertEqual(out[1], {"type": "image", "data": "x"})
+        app["tool_response"] = [{"type": "text", "text": "plain words " * 900}]
+        self.assertIsNone(self.send(app))
+        long = "dist/a.min.js:1:" + "x" * 9000 + "needle" + "y" * 9000
+        new = bash("grep -rn 'needle' dist", long + "\nsrc/a.js:3:needle()")["updatedToolOutput"]["stdout"]
+        self.assertIn("needleyyy", new)
+        self.assertIn("src/a.js:3:needle()", new)
+        self.assertLess(len(new), 1500)
 
     def test_plugin_stays_quiet_when_installed_by_hand(self):
         event = {"hook_event_name": "SessionStart", "source": "startup", "cwd": self.home}
@@ -522,6 +546,59 @@ class Table(unittest.TestCase):
         res = run("table.py", os.path.join(HERE, "samples", "orders.xlsx"), "--sum", "price")
         self.assertEqual(res.returncode, 1)
         self.assertIn("customer", res.stderr)
+
+
+class Tidy(unittest.TestCase):
+    def rebuild(self, text):
+        """Read tidy's output back into the original value."""
+        lines, tables, head = text.split("\n"), {}, None
+        i = 0
+        if lines[0][0] in "{[":
+            head, i = json.loads(lines[0]), 1
+        while i < len(lines):
+            name, count = lines[i].rsplit(": ", 1)
+            count, fixed, columns = int(count.split()[0]), {}, []
+            i += 1
+            if i < len(lines) and lines[i].startswith("the same in every record: "):
+                fixed, i = json.loads(lines[i].split(": ", 1)[1]), i + 1
+            rows = [[]] * count
+            if i < len(lines) and lines[i][0] == "[":
+                columns, rows, i = json.loads(lines[i]), [json.loads(r) for r in lines[i + 1:i + 1 + count]], i + 1 + count
+            tables[name] = []
+            for row in rows:
+                record = {}
+                for key, value in list(fixed.items()) + list(zip(columns, row)):
+                    at = record
+                    for part in key.split(".")[:-1]:
+                        at = at.setdefault(part, {})
+                    at[key.split(".")[-1]] = value
+                tables[name].append(record)
+
+        def fill(v, path):
+            if v == "see table %s below" % path:
+                return tables[path]
+            return {k: fill(x, "%s.%s" % (path, k) if path else k) for k, x in v.items()} if isinstance(v, dict) else v
+        return tables["list"] if head is None else fill(head, "")
+
+    def test_no_data_is_lost(self):
+        import random
+        rnd = random.Random(5)
+        values = [None, True, 0, -7, 2.5, 10 ** 20, "", "a,b\n\"c\"", "caf\u00e9", [], {}, [1, {"x": 1}], {"p": 1, "q": {"r": "s"}}]
+        for case in range(300):
+            shape = {"k%d" % n: rnd.choice(values) for n in range(rnd.randint(1, 6))}
+            rows = [{k: v if rnd.random() < 0.7 else (dict(v, p=rnd.random()) if isinstance(v, dict) and v else rnd.choice(values))
+                     for k, v in shape.items()} for _ in range(rnd.randint(5, 9))]
+            data = rnd.choice([rows, {"total": 3, "items": rows, "meta": {"next": None, "more": rows}}])
+            text = tidy.tidy(json.dumps(data, indent=2))
+            self.assertEqual(json.dumps(self.rebuild(text), sort_keys=True), json.dumps(data, sort_keys=True))
+
+    def test_unsafe_json_is_left_alone(self):
+        for text in ('{"a": 1.10}', '{"a": 1, "a": 2}', '{"a": NaN}', "not json", '{"a": 1e400}'):
+            self.assertIsNone(tidy.tidy(text), text)
+
+    def test_json_lines(self):
+        text = "\n".join('{"id": %d, "state": "up"}' % n for n in range(6))
+        self.assertIn('the same in every record: {"state":"up"}', tidy.tidy(text))
 
 
 class Plugin(unittest.TestCase):

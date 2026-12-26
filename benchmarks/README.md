@@ -15,15 +15,11 @@
 - **Second model.** On Haiku 5.5 the same ten tasks, four runs per side, cost 6% less with the skill (95% interval -13% to +1%).
 - **Limits.** Few runs per task, short tasks.
 
-## Comparison with other skills
+## Second set
 
-`comparison.csv` holds a second set of 120 runs, made later with the same skill version and the same tasks.
-another skill (commit e8c4904) was pasted into `CLAUDE.md`, as its README says. The earlier rules-only
-skill was also put in `CLAUDE.md` so that it always applied.
-
-Ranges are 95% intervals for total cost against no skill: this skill -18% to -11%, another skill -3% to +6%,
-earlier skill -7% to +19%. The last is wide because one of its runs read the whole handbook. Without that
-run it is -4%. The author of this skill ran the comparison and chose the tasks, so check it yourself.
+`comparison.csv` holds a second set of 90 runs, made later with the same skill version and the same tasks. This skill cost 15%
+less than no skill (95% interval -18% to -11%). An earlier skill made only of written rules, put in `CLAUDE.md`, showed no
+clear change (-7% to +19%).
 
 ## Documents
 
@@ -44,27 +40,18 @@ they are compared with.
 **Correction.** The four-question session was first published with costs that were too high on both sides, because a resumed
 session reports a running total and the script added those up. The tables and files now use the right figures.
 
-## another skill
+## New tasks
 
-`another skill.csv` holds 446 runs against another skill 5.1.0 (commit 95227c7). The plugin ran with its default settings, and its rules
-were confirmed to load.
+`new-tasks.csv` holds these runs.
 
-| Final round, cost against no skill | Sonnet 5.6, 3 runs per task | Haiku 5.5, 5 runs per task |
-|---|---|---|
-| This skill | -21% (-28 to -14) | -19% (-24 to -15) |
-| another skill plugin | +9% (+1 to +16) | +9% (+3 to +15) |
-| another skill engine stand-in | -11% (-18 to -4) | -5% (-10 to 0) |
-
-- **Stand-in.** another skill's proxy was not run, because it handles the user's Claude login. Instead its trim-2 engine was
-  built from source and connected to Read and Bash results through a small hook. This leaves out other parts of the
-  proxy, so do not read it as the result of the full program.
-- **Rounds.** A first round on 17 earlier tasks (Haiku) gave -20% for this skill and +24% for the plugin. It led to two changes
-  here: a tighter rule for short answers, which saved a further 5% (95% interval 2% to 8%), and outlines for `cat -n`.
-  The skill was then frozen, and the final round used seven new tasks.
-- **Quality.** All bug fixes, log, code and PDF answers were right with every setup. Three CORS explanations and one
-  about pooling left out one of four expected points: one with this skill and three with another skill.
-- **Limits.** The chat was run twice per side on Sonnet and four times on Haiku. The author of this skill chose the tasks.
-- **Other results.** Everything else in this folder was measured before the two changes above.
+- **Seven new tasks.** Sonnet, 3 runs per task: -21% (95% interval -28% to -14%). Haiku, 5 runs per task: -19% (-24% to -15%).
+  All bug fix, log, code and PDF answers were right. One of 24 "explain this" answers with the skill left out one of four
+  expected points.
+- **Ten-question chat.** Two runs per side on Sonnet, four on Haiku. All answers had the expected point.
+- **App data.** Version 1.2 turns JSON records into a table with the same data. A question about 80 deals from a test MCP
+  server cost 38% less on Sonnet and 31% less on Haiku. The table took 73% fewer characters. JSON printed by a
+  command and searches that hit bundled files showed no clear change, because Claude mostly filtered the output itself.
+- **Limits.** The author of this skill chose the tasks. The older tables in this folder were measured before versions 1.1 and 1.2.
 
 ## Run it again
 

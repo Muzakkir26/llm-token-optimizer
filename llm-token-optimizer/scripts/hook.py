@@ -8,6 +8,9 @@
          `cat file` in a shell command is treated the same way.
   Bash   Long output from build, test, install and log commands is compressed.
          The full output is saved to a file and Claude is told where.
+         JSON records become a table with the same data. Very long lines in
+         search results are cut around the match.
+  Apps   JSON from connected apps (MCP tools) becomes a table in the same way.
 
   hook.py --install             add it to ~/.claude/settings.json
   hook.py --install --project   add it to .claude/settings.local.json here
@@ -35,6 +38,7 @@ from compress import compress_log  # noqa: E402
 from count_tokens import count_tokens, is_dense  # noqa: E402
 from documents import DOCUMENTS, SHEETS  # noqa: E402
 import skim  # noqa: E402
+import tidy  # noqa: E402
 
 RULES = """Working rules for this session, to save tokens without losing quality:
 - Do independent steps in one turn: combine shell commands and send tool calls together.
@@ -218,6 +222,50 @@ def shrink_output(command, stdout):
     return short if len(short) < 0.7 * len(stdout) else None
 
 
+TABLE_NOTE = "[llm-token-optimizer: the same JSON data, rewritten as a table to save tokens]\n"
+
+
+def cut_long_lines(command, stdout):
+    """Shorten search results from minified files, which have thousands of characters on one line."""
+    if len(stdout) < 3000 or not re.search(r"(?:^|[;&|(]\s*)(?:git\s+grep|[ef]?grep|rg|ag)\b", command, re.M):
+        return None
+    lines = stdout.split("\n")
+    if not any(len(ln) > 2000 for ln in lines):
+        return None
+    pattern = None
+    try:
+        words = shlex.split(re.split(r"\b(?:git\s+grep|[ef]?grep|rg|ag)\b", command, maxsplit=1)[1])
+        term = words[words.index("-e") + 1] if "-e" in words else next(w for w in words if w[0] != "-")
+        pattern = re.compile(term.replace(r"\|", "|"), re.I)
+    except (ValueError, IndexError, StopIteration, re.error):
+        pass
+    out, cut = [], 0
+    for ln in lines:
+        if len(ln) > 2000:
+            m = pattern and pattern.search(ln)
+            at = max(0, m.start() - 200) if m else 0
+            where = re.match(r"(?:[^:\s]{1,200}:)?(?:\d+:)?", ln).group(0) if at else ""
+            ln, cut = "%s%s%s ... [%d characters in this line]" % (where, "... " if at else "", ln[at:at + 600], len(ln)), cut + 1
+        out.append(ln)
+    return "[llm-token-optimizer: %d very long lines cut around the first match. Use grep -o for more of one]\n%s" % (cut, "\n".join(out))
+
+
+def after_app(event):
+    """JSON text from an MCP tool."""
+    blocks = event.get("tool_response")
+    if isinstance(blocks, str):
+        new = tidy.shorter(blocks)
+        return new and {"hookEventName": "PostToolUse", "updatedToolOutput": TABLE_NOTE + new}
+    if not isinstance(blocks, list):
+        return None
+    out, changed = [], False
+    for block in blocks:
+        new = isinstance(block, dict) and block.get("type") == "text" and tidy.shorter(block.get("text") or "")
+        out.append(dict(block, text=TABLE_NOTE + new) if new else block)
+        changed = changed or bool(new)
+    return {"hookEventName": "PostToolUse", "updatedToolOutput": out} if changed else None
+
+
 def after_bash(event):
     response = event.get("tool_response")
     if not isinstance(response, dict) or response.get("isImage") or not isinstance(response.get("stdout"), str):
@@ -235,6 +283,12 @@ def after_bash(event):
     swapped = outline_cats(event, command, stdout)
     if swapped != stdout:
         new["stdout"] = swapped
+        return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
+    lighter = None if tidy.PRINTS_FILE.search(command) else tidy.shorter(stdout)
+    lighter = TABLE_NOTE + lighter if lighter else cut_long_lines(command, stdout)
+    # Claude Code shows only a preview of output it has saved, so do not send more than that costs.
+    if lighter and (not path or len(lighter) < limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000)):
+        new["stdout"] = lighter
         return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
     short = shrink_output(command, stdout)
     if short is None:
@@ -304,6 +358,8 @@ def run_hook():
         kind = (event.get("hook_event_name"), event.get("tool_name"))
         handler = {("PreToolUse", "Read"): before_read, ("PostToolUse", "Bash"): after_bash,
                    ("SessionStart", None): session_start}.get(kind)
+        if kind[0] == "PostToolUse" and str(kind[1]).startswith("mcp__"):
+            handler = after_app
         result = handler(event) if handler else None
         if result:
             print(json.dumps({"hookSpecificOutput": result}))
@@ -334,7 +390,7 @@ def settings(project, install):
             sys.exit("hook: %s has an unexpected shape. Nothing was changed." % path)
     before = json.dumps(data)
     hooks = data.setdefault("hooks", {})
-    for name, matcher in (("SessionStart", "startup|clear|compact"), ("PreToolUse", "Read"), ("PostToolUse", "Bash")):
+    for name, matcher in (("SessionStart", "startup|clear|compact"), ("PreToolUse", "Read"), ("PostToolUse", "Bash|mcp__.*")):
         groups = []
         for group in hooks.get(name, []):
             rest = [h for h in group.get("hooks", []) if not is_ours(h)]
