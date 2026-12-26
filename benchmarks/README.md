@@ -9,7 +9,7 @@
   required facts. The checks do not judge style or how pleasant a reply is to read.
 - **Fairness.** The hook was tuned on a separate bug-fix task, then frozen. The build-log folder was also used once to
   check that the hook worked. Nothing was changed after seeing these results.
-- **Version.** Both sets of runs used the skill as it was at commit 56c7844, before it could read documents and before
+- **Version.** Both sets of runs used the skill as it was at commit 682af14, before it could read documents and before
   the hook checked permission rules. Document files were not
   part of it.
 - **Second model.** On Haiku 5.5 the same ten tasks, four runs per side, cost 6% less with the skill (95% interval -13% to +1%).
