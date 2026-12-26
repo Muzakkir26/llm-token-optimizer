@@ -6,6 +6,11 @@ Level 1  whitespace, blank lines, repeated lines, code comments
 Level 2  level 1 + filler phrases, email signatures, legal disclaimers
 Level 3  level 2 + keep only the highest-scoring sentences (loses content)
 
+Logs and command output (.log files, or --as log) have their own levels:
+Level 1  colour codes, blank lines, exact repeats
+Level 2  level 1 + runs of lines that differ only in numbers. Errors always stay
+Level 3  only errors and warnings with 2 lines around them, plus the start and end
+
 Quoted text, URLs, inline code, fenced code and email addresses pass through
 unchanged. Code and data files only ever get level 1, whatever level you ask for.
 Compressed code is for reading. Do not write it back over the source.
@@ -217,6 +222,60 @@ def compress_data(text, ext):
     if ext in (".csv", ".tsv") and text.count('"') % 2:
         return text
     return re.sub(r'("(?:""|[^"])*")|\n\s*\n', lambda m: m.group(1) or "\n", text).strip("\n")
+
+
+# ---------- logs and command output ----------
+
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|[^\n]\x08")
+TROUBLE = re.compile(r"error|exception|fail|fatal|critical|panic|traceback|warn|denied|refused|"
+                     r"timed? ?out|killed|abort|assert|cannot|unable|not found|segfault|^E\s", re.I)
+STAMP = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?|\b\d\d:\d\d:\d\d(?:[.,]\d+)?\b")
+
+
+def compress_log(text, level, notes):
+    lines = [ln.rstrip() for ln in ANSI.sub("", text).split("\n")]
+    lines = [ln for ln in lines if ln]
+
+    def key(line):
+        if level == 1:
+            return line
+        line = STAMP.sub("<t>", line)
+        if TROUBLE.search(line):
+            return line  # two errors with different numbers are different errors
+        line = re.sub(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b", "#", line)  # hashes and ids
+        return re.sub(r"\d+(?:[.,:]\d+)*", "#", re.sub(r"[#=>.\-\u2588\u2501 ]{4,}", " ", line))
+
+    out, i, hidden = [], 0, 0
+    while i < len(lines):
+        j, k = i + 1, key(lines[i])
+        while j < len(lines) and key(lines[j]) == k:
+            j += 1
+        run = j - i
+        if run > 1 and len(set(lines[i:j])) == 1:
+            out.append("%s  [x%d]" % (lines[i], run))
+            hidden += run - 1
+        elif run > 3:
+            out += [lines[i], "[... %d similar lines]" % (run - 2), lines[j - 1]]
+            hidden += run - 2
+        else:
+            out += lines[i:j]
+        i = j
+    if hidden:
+        notes.append("repeated or similar lines hidden: %d" % hidden)
+    if level == 3 and len(out) > 20:
+        keep = set(range(3)) | set(range(len(out) - 10, len(out)))
+        for n, line in enumerate(out):
+            if TROUBLE.search(line):
+                keep |= set(range(max(0, n - 2), min(len(out), n + 3)))
+        short, last = [], -1
+        for n in sorted(keep):
+            if n > last + 1:
+                short.append("[... %d lines]" % (n - last - 1))
+            short.append(out[n])
+            last = n
+        notes.append("level 3 kept %d of %d lines: content was removed" % (len(keep), len(out)))
+        out = short
+    return "\n".join(out)
 
 
 # ---------- level 2 rules ----------
@@ -614,7 +673,9 @@ def summarize(text, ratio, notes):
 def compress(text, level=2, ext="", ratio=0.5):
     """Return (compressed text, notes)."""
     notes = []
-    if ext in DATA_EXTS - HASH_COMMENTS - {".ini"} or ext in CODE:
+    if ext == ".log":
+        return compress_log(text, level, notes), notes
+    if ext in DATA_EXTS - HASH_COMMENTS - {".ini", ".log"} or ext in CODE:
         if level > 1:
             notes.append("code or data: used level 1, since levels 2 and 3 are for prose")
         if ext in CODE:
@@ -654,7 +715,7 @@ def main():
     ap.add_argument("--ratio", type=float, default=0.5,
                     help="level 3: share of the prose to keep, 0-1 (default: 0.5)")
     ap.add_argument("--as", dest="ext", metavar="EXT",
-                    help="treat the input as this file type, e.g. --as .py for code on stdin")
+                    help="treat the input as this file type, e.g. --as py for code or --as log for command output on stdin")
     ap.add_argument("--model", choices=["gpt", "claude"], default="claude",
                     help="model family for the token counts (default: claude)")
     args = ap.parse_args()
@@ -669,7 +730,7 @@ def main():
     result, notes = compress(text, args.level, ext, args.ratio)
     print(result)
     sys.stdout.flush()
-    dense = ext in CODE | DATA_EXTS
+    dense = ext in CODE | DATA_EXTS | {".log"}
     before = count_tokens(text, dense, args.model)
     after = count_tokens(result, dense, args.model)
     for note in notes:

@@ -15,7 +15,7 @@ CODE_EXTS = {
     ".kt", ".kts", ".scala", ".dart", ".sh", ".bash", ".zsh", ".sql", ".css",
     ".scss", ".less", ".html", ".xml", ".vue", ".svelte", ".r", ".lua", ".pl",
 }
-DATA_EXTS = {".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".ini"}
+DATA_EXTS = {".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".ini", ".log"}
 SKIP_DIRS = {"node_modules", "__pycache__", "venv", "dist", "build", "target"}
 
 # USD per 1M input tokens. Prices change: pass --price for a real budget.

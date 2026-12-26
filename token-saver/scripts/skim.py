@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Print a compact outline of a file, with line numbers, so you can read only
-the ranges you need. Handles code, Markdown/text, CSV/TSV, JSON/JSONL; for any
-other file it prints the size and the first and last 10 lines.
+the ranges you need. Handles code, Markdown/text, CSV/TSV, JSON/JSONL and
+YAML/TOML/INI. For any other file it prints the size and the first and last 10
+lines.
+
+  skim.py app.py                   outline of one file
+  skim.py app.py --show parse      print only the function, class or section named parse
+  skim.py src/                     map of a folder, one line per file
 """
 import argparse
 import ast
@@ -11,11 +16,15 @@ import os
 import re
 import sys
 
+sys.dont_write_bytecode = True
+from count_tokens import read_text, walk  # noqa: E402
+
 WIDTH = 160
 JS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte"}
 C_LIKE = {".java", ".cs", ".kt", ".kts", ".swift", ".scala", ".dart", ".php",
           ".c", ".h", ".cc", ".cpp", ".hpp"}
 CODE = JS | C_LIKE | {".py", ".pyi", ".go", ".rs", ".rb", ".sh", ".bash", ".zsh"}
+CONFIG = {".yaml", ".yml", ".toml", ".ini", ".cfg"}
 TEXT = {".md", ".markdown", ".mdx", ".txt", ".rst", ""}
 
 
@@ -100,6 +109,16 @@ def family(ext):
             ".bash": "shell", ".zsh": "shell"}.get(ext, "c")
 
 
+def closing_line(lines, start, body, fam):
+    """Line number of the '}' or 'end' that lines up with lines[start]."""
+    indent = re.match(r"\s*", lines[start]).group()
+    close = re.compile(re.escape(indent) + (r"end\b" if fam == "ruby" else r"\}"))
+    for n in range(body + 1, len(lines)):
+        if close.match(lines[n]):
+            return n + 1
+    return body + 1
+
+
 def outline_regex(text, ext):
     fam = family(ext)
     # Blank out block comments but keep their newlines, so line numbers hold.
@@ -130,12 +149,14 @@ def outline_regex(text, ext):
                 not sig.endswith("{") or re.search(r"(?:=>|\bfunction\b[^()]*\([^()]*\))\s*\{$", sig)):
             continue  # a call that spans lines or takes a callback, not a method
         sig = re.sub(r"\s*(?:\{|=>\s*\{?)\s*$", "", sig)
-        found.append((len(m.group(1).expandtabs(4)), i + 1, sig))
+        opens = lines[j].rstrip().endswith("{") or (j + 1 < len(lines) and lines[j + 1].strip() == "{")
+        end = closing_line(lines, i, j, fam) if opens or fam == "ruby" else j + 1
+        found.append((len(m.group(1).expandtabs(4)), i + 1, sig, end))
     items, stack = [], []
-    for n, (indent, line_no, sig) in enumerate(found):
+    for indent, line_no, sig, end in found:
         while stack and stack[-1] >= indent:
             stack.pop()
-        items.append((len(stack), span(line_no), sig))
+        items.append((len(stack), span(line_no, end), sig))
         stack.append(indent)
     return imports, items
 
@@ -281,6 +302,41 @@ def outline_json(text, ext):
     return "JSON object, keys: %d" % len(data), items
 
 
+def outline_config(text, ext):
+    """Keys and sections of YAML, TOML and INI, matched by line."""
+    lines, items = text.split("\n"), []
+    stack, block, section = [], None, False
+    for i, line in enumerate(lines):
+        if not line.strip() or line.lstrip().startswith(("#", ";")):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if block is not None and indent > block:
+            continue  # inside a YAML block scalar
+        block = None
+        if ext in (".yaml", ".yml"):
+            m = re.match(r"\s*(?:- )?([\w.$/\"'-][^:#]*):(?:\s+(.*))?$", line)
+            if not m:
+                continue
+            if re.match(r"[|>][+-]?\d?\s*$", m.group(2) or ""):
+                block = indent
+            while stack and stack[-1] >= indent:
+                stack.pop()
+            items.append([len(stack), i + 1, clip(line, 90)])
+            stack.append(indent)
+        elif line.startswith("["):
+            section = True
+            items.append([0, i + 1, clip(line, 90)])
+        elif re.match(r"[\w.\"'-][^=:]*[=:]", line):
+            items.append([int(section), i + 1, clip(line, 90)])
+    out = []
+    for n, (depth, at, body) in enumerate(items):
+        end = next((it[1] - 1 for it in items[n + 1:] if it[0] <= depth), len(lines))
+        while end > at and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
+            end -= 1
+        out.append((depth, span(at, end), body))
+    return "keys: %d" % len(out), out
+
+
 def outline_other(text, limit):
     lines = text.split("\n")
     edge = max(1, min(10, (limit - 2) // 2))
@@ -304,51 +360,141 @@ def fit(items, limit):
     return items, total - len(items)
 
 
+def outline(text, ext, limit):
+    """Return (summary, items) for any text file."""
+    try:
+        if not text:
+            return "empty", []
+        if ext in CODE:
+            return outline_code(text, ext)
+        if ext in (".csv", ".tsv"):
+            return outline_csv(text, ext)
+        if ext in (".json", ".jsonl", ".ndjson"):
+            return outline_json(text, ext)
+        if ext in CONFIG:
+            return outline_config(text, ext)
+        if ext in TEXT:
+            return outline_text(text)
+        return outline_other(text, limit)
+    except (ValueError, csv.Error, RecursionError) as exc:
+        summary, items = outline_other(text, limit)
+        return summary + " (could not parse: %s)" % clip(exc, 80), items
+
+
+def load(path):
+    text = read_text(path)
+    return text[:-1] if text.endswith("\n") else text
+
+
+def name_of(label):
+    """'def run(self, x)' -> 'run', 'app.use = function' -> 'app.use', '## Setup | ...' -> 'Setup'."""
+    if label.startswith("#"):
+        return label.split(" | ")[0].lstrip("# ")
+    m = re.match(r"func\s*\([^)]*\)\s*(\w+)", label)  # Go method
+    if m:
+        return m.group(1)
+    m = re.match(r"(?:(?:export|const|let|var)\s+)*([\w$.]+)\s*(?::[^=]*)?=", label)
+    if m:
+        return m.group(1)
+    m = re.search(TYPES + r"\s+([\w$.:]+)", label.split("(")[0])
+    if m:
+        return m.group(1)
+    words = re.findall(r"[\w$.:~!?-]+", re.split(r"[(<{=]", label)[0])
+    return words[-1].strip(":\"'") if words else label
+
+
+def show(path, text, ext, name):
+    """Print the source of every item whose name matches, with line numbers."""
+    summary, items = outline(text, ext, 60)
+    items = [(d, [int(n) for n in re.findall(r"\d+", w)], t) for d, w, t in items if w]
+    want = name.lower()
+    if ext in CONFIG:
+        named = [(re.split(r"\s*[:=]", it[2].lstrip("- "))[0].strip("[]\"' ").lower(), it) for it in items]
+    else:
+        named = [(name_of(it[2]).lower(), it) for it in items]
+    hits = [it for n, it in named if n == want or re.split(r"[.:]+", n)[-1] == want]
+    hits = hits or [it for n, it in named if want in n]
+    if not hits:
+        sys.exit("skim: nothing named %r in %s. Run without --show to see the outline." % (name, path))
+    if len(hits) > 5:
+        print("%d matches for %r, use a longer name or read a range:" % (len(hits), name))
+        for _, where, label in hits[:40]:
+            print("%s  %s" % (span(where[0], where[-1]), clip(label)))
+        return
+    lines, done = text.split("\n"), 0
+    for depth, where, label in hits:
+        start, end = where[0], where[-1]
+        if ext in TEXT:  # a section includes its subsections
+            later = [it for it in items if it[1][0] > start and it[0] <= depth]
+            end = later[0][1][0] - 1 if later else len(lines)
+            while end > start and not lines[end - 1].strip():
+                end -= 1
+        if end <= done:
+            continue  # already printed as part of its parent
+        print("%s:%d-%d" % (path, start, end))
+        for n in range(start, end + 1):
+            print("%d\t%s" % (n, lines[n - 1]))
+        done = end
+
+
+def folder_map(root, limit):
+    rows, skipped = [], 0
+    for path in walk(root):
+        ext = os.path.splitext(path)[1].lower()
+        try:
+            text = load(path)
+        except (ValueError, OSError):
+            skipped += 1
+            continue
+        names = []
+        if ext in CODE | CONFIG or ext in TEXT - {""}:
+            _, items = outline(text, ext, 60)
+            top = min((d for d, _, _ in items), default=0)
+            if ext in CONFIG:
+                names = [re.split(r"\s*[:=]", t)[0] for d, _, t in items if d == top]
+            elif ext in CODE or items and items[0][2].startswith("#"):
+                if len([1 for d, _, _ in items if d == top]) == 1 and ext not in CODE:
+                    top += 1  # a lone document title says little, list its sections
+                names = [name_of(t) for d, _, t in items if d == top]
+        rows.append((text.count("\n") + 1 if text else 0, os.path.relpath(path, root), names))
+    room = max(1, limit - 2)
+    kept = sorted(sorted(rows, key=lambda r: (-r[0], r[1]))[:room], key=lambda r: r[1])
+    print("%s | %d files | %d lines%s" % (root, len(rows), sum(r[0] for r in rows),
+                                          " | %d binary or unreadable skipped" % skipped if skipped else ""))
+    for count, name, names in kept:
+        print("%s | %d%s" % (name, count, " | " + clip(", ".join(dict.fromkeys(names)), 140) if names else ""))
+    if len(rows) > len(kept):
+        print("... %d smaller files omitted (raise --max to see more)" % (len(rows) - len(kept)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("file", help="file to outline")
+    ap.add_argument("file", help="file to outline, or a folder to map")
     ap.add_argument("--max", type=int, default=60, metavar="N",
                     help="most lines to print (default: 60, minimum: 5)")
+    ap.add_argument("--show", metavar="NAME",
+                    help="print the source of the function, class, key or section with this name")
     args = ap.parse_args()
     limit = max(5, args.max)
+    if os.path.isdir(args.file):
+        if args.show:
+            ap.error("--show needs a file, not a folder")
+        return folder_map(args.file, limit)
     try:
-        with open(args.file, "rb") as fh:
-            data = fh.read()
+        size = os.path.getsize(args.file)
+        text = load(args.file)
     except OSError as exc:
         sys.exit("skim: %s" % exc)
-    if b"\x00" in data and data[:2] not in (b"\xff\xfe", b"\xfe\xff"):
-        print("%s | %d bytes | binary, not shown" % (args.file, len(data)))
+    except ValueError:
+        print("%s | %d bytes | binary, not shown" % (args.file, size))
         return
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        text = data.decode("utf-16")
-    else:
-        try:
-            text = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = data.decode("latin-1")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = text[:-1] if text.endswith("\n") else text
     ext = os.path.splitext(args.file)[1].lower()
-    note = ""
-    try:
-        if not text:
-            summary, items = "empty", []
-        elif ext in CODE:
-            summary, items = outline_code(text, ext)
-        elif ext in (".csv", ".tsv"):
-            summary, items = outline_csv(text, ext)
-        elif ext in (".json", ".jsonl", ".ndjson"):
-            summary, items = outline_json(text, ext)
-        elif ext in TEXT:
-            summary, items = outline_text(text)
-        else:
-            summary, items = outline_other(text, limit)
-    except (ValueError, csv.Error, RecursionError) as exc:
-        note = " (could not parse: %s)" % clip(exc, 80)
-        summary, items = outline_other(text, limit)
-    print("%s | %d lines | %d bytes" % (args.file, text.count("\n") + 1 if text else 0, len(data)))
-    print(summary + note)
+    if args.show:
+        return show(args.file, text, ext, args.show)
+    summary, items = outline(text, ext, limit)
+    print("%s | %d lines | %d bytes" % (args.file, text.count("\n") + 1 if text else 0, size))
+    print(summary)
     room = limit - 2
     shown, omitted = fit(items, room if len(items) <= room else room - 1)
     for depth, where, body in shown:

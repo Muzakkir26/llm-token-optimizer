@@ -95,6 +95,31 @@ class Compress(unittest.TestCase):
         self.assertLessEqual(len(out), 0.33 * len(text))
 
 
+class Log(unittest.TestCase):
+    LOG = ("\x1b[32mstart\x1b[0m\n"
+           + "".join("2025-03-01 10:00:%02d GET /item/%d 200\n" % (i, i) for i in range(30))
+           + "2025-03-01 10:01:00 ERROR code 17 on host-4\n2025-03-01 10:01:01 ERROR code 18 on host-5\n"
+           + "retry\n" * 5 + "".join("step %s\n" % (chr(97 + i) * 3) for i in range(26)) + "done in 4.2s\n")
+
+    def test_every_error_survives_each_level(self):
+        for level in (1, 2, 3):
+            out = c.compress(self.LOG, level, ".log")[0]
+            for keep in ("start", "ERROR code 17 on host-4", "ERROR code 18 on host-5", "done in 4.2s"):
+                self.assertIn(keep, out)
+            self.assertNotIn("\x1b", out)
+            self.assertIn("retry  [x5]", out)
+
+    def test_similar_lines_are_counted(self):
+        self.assertIn("/item/15 ", c.compress(self.LOG, 1, ".log")[0])
+        out = c.compress(self.LOG, 2, ".log")[0]
+        self.assertIn("/item/0 200\n[... 28 similar lines]\n2025-03-01 10:00:29 GET /item/29 200", out)
+
+    def test_stdin(self):
+        res = run("compress.py", "-", "--as", "log", stdin=self.LOG)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("lines hidden: 32", res.stderr)
+
+
 class Skim(unittest.TestCase):
     def skim(self, name, body, *args):
         with tempfile.TemporaryDirectory() as tmp:
@@ -113,8 +138,8 @@ class Skim(unittest.TestCase):
     def test_js(self):
         out = self.skim("a.js", "app.use = function use(fn) {\n  run(() => {\n  });\n};\n"
                                 "class A {\n  go(a,\n     b) {\n    if (a) {\n    }\n  }\n}\n")
-        self.assertIn("L1  app.use = function use(fn)", out)
-        self.assertIn("L6  go(a, b)", out)
+        self.assertIn("L1-4  app.use = function use(fn)", out)
+        self.assertIn("L6-10  go(a, b)", out)
         self.assertNotIn("run(", out)
         self.assertNotIn("if (", out)
 
@@ -132,6 +157,28 @@ class Skim(unittest.TestCase):
         self.assertIn("could not parse", self.skim("b.json", "{oops"))
         big = "".join("def f%d(): pass\n" % i for i in range(200))
         self.assertEqual(len(self.skim("c.py", big, "--max", "20").splitlines()), 20)
+
+    def test_show(self):
+        py = "class A:\n    def go(self):\n        return 1\n\n    def stop(self):\n        pass\n"
+        out = self.skim("a.py", py, "--show", "go")
+        self.assertIn("2\t    def go(self):\n3\t        return 1\n", out)
+        self.assertNotIn("stop", out)
+        self.assertEqual(self.skim("a.py", py, "--show", "A").count("def go"), 1)
+        out = self.skim("a.md", "# T\n## One\na\n### Sub\nb\n## Two\nc\n", "--show", "one")
+        self.assertIn("5\tb", out)
+        self.assertNotIn("Two", out)
+        self.assertNotEqual(run("skim.py", os.path.join(SKILL, "SKILL.md"), "--show", "nope").returncode, 0)
+
+    def test_yaml_skips_block_scalars(self):
+        out = self.skim("a.yml", "jobs:\n  run: |\n    fake: key\n  last: 1\n")
+        self.assertIn("L1-4  jobs:", out)
+        self.assertNotIn("fake", out)
+
+    def test_folder_map(self):
+        out = run("skim.py", SKILL).stdout
+        self.assertIn("5 files", out)
+        self.assertIn("count_tokens.py | ", out)
+        self.assertIn("get_encoder", out)
 
     def test_empty_file(self):
         self.assertIn("empty", self.skim("a.md", ""))

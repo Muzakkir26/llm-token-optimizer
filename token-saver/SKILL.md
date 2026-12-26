@@ -14,19 +14,28 @@ Run them by path from this skill's folder. Do not read their source. `--help` li
 
 | When | Run |
 |---|---|
+| New folder or codebase | `python scripts/skim.py <folder>` |
 | Before opening a file over 200 lines | `python scripts/skim.py <file> [--max 60]` |
-| Before a big task, or to find what is large in a folder | `python scripts/count_tokens.py <file, folder or -> [--model gpt\|claude] [--price USD]` |
-| Before putting long prose into a prompt, a summary or another model's input | `python scripts/compress.py <file or -> [--level 1\|2\|3]` |
+| You need one function, class, key or section | `python scripts/skim.py <file> --show <name>` |
+| A command will print more than about 100 lines | `<command> 2>&1 \| python scripts/compress.py - --as log` |
+| Before putting long prose into a prompt or summary | `python scripts/compress.py <file or -> [--level 1\|2\|3]` |
+| Before a big task, or to find what is large | `python scripts/count_tokens.py <file, folder or -> [--model gpt\|claude] [--price USD]` |
 
-Choosing a `compress.py` level:
+`compress.py` levels (default 2):
 
-- **Level 1.** Whitespace, blank lines, repeated lines, code comments. The only level code and data get.
-- **Level 2.** Adds filler phrases, signatures and disclaimers. The default for prose.
-- **Level 3.** Keeps the top-scoring sentences, about half (`--ratio 0.5`). It loses content, so use it for
-  background reading only. Never use it on contracts, specs, instructions or anything you will quote.
+| Level | Prose | Logs and command output |
+|---|---|---|
+| 1 | Whitespace, repeated lines | Colour codes, exact repeats |
+| 2 | Adds filler, signatures, disclaimers | Adds runs of lines that differ only in numbers. Error and warning lines stay |
+| 3 | Keeps about half the sentences | Keeps errors and warnings with nearby lines, plus the start and end |
 
-`compress.py` prints the whole result. When you only need to read a file yourself, `skim.py` and a
-line range cost less. Never write compressed text back over the source file.
+- Code and data files get level 1 whatever you ask for.
+- Level 3 loses content. Use it for background reading, never for contracts, specs, instructions or anything you will quote.
+- If you only need to know what failed, use log level 3. Level 2 saves little unless the output repeats itself.
+- Log level 2 hides the middle of a run. If you are comparing the numbers in it, such as timings, use level 1.
+- A pipe hides the command's exit code. When success matters, put `set -o pipefail;` in front.
+- `compress.py` prints the whole result. To read a file yourself, `skim.py` costs less.
+- Never write compressed text back over the source file.
 
 ## Output
 
@@ -48,7 +57,7 @@ If the user asks for detail or a full file, give it.
 
 ## Input
 
-- Over 200 lines: run `skim.py` first, then read only the line ranges you need.
+- Over 200 lines: run `skim.py` first, then read only the line ranges you need, or use `--show`.
 - Looking for one name or string: search for it and skip the outline.
 - Never re-read a file that has not changed.
 - When fetching a web page, ask for only the facts you need.
@@ -87,7 +96,7 @@ Before a big task (a whole folder, a file over 1,000 lines, or the same prompt r
 | Approach | Rough input cost |
 |---|---|
 | Read everything | the full count |
-| Skim, then read ranges | up to 60 lines per file, plus the ranges |
+| Map the folder, then skim and read ranges | up to 60 lines per call, plus the ranges |
 | Search, then read around the matches | the matches, plus the ranges |
 | Compress at level 2, then read | the "after" count it prints |
 
