@@ -181,7 +181,7 @@ def outline_cats(event, command, stdout):
             if not path or os.path.getsize(path) > MAX_BYTES:
                 continue
             with open(path, encoding="utf-8", errors="replace", newline="") as fh:
-                text = fh.read().strip("\n")  # Claude Code trims blank lines around output
+                text = fh.read().strip("\r\n")  # Claude Code trims blank lines around output
             if text not in stdout:  # Windows line endings may be gone from the output
                 text = text.replace("\r\n", "\n")
             # Only swap text that is really there, so other output is never touched.
