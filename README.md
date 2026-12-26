@@ -36,6 +36,20 @@ the usual amount. Without that run the total is -9%. With three runs per task, t
 Most of the saving came from the hook's session rules: the outline or log step was needed in only 1 of 30
 runs. Install the hook to get these results. See [benchmarks](benchmarks/README.md) for the method and raw data.
 
+## Compared with other skills
+
+A second, separate run of the same ten tasks, with four setups and three runs each. All 120 runs were correct.
+
+| Setup | Total cost | Compared with no skill |
+|---|---|---|
+| **This skill, with its hook** | **$0.667** | **-12%** |
+| No skill | $0.761 | |
+| another skill | $0.765 | about the same |
+| An earlier token-saver skill, rules only | $0.780 | about the same |
+
+another skill shortens replies, and its author's tests measured reply length. This test measures the cost of
+whole tasks, where replies are a small part. Larger projects such as another skill were not tested.
+
 ## Install
 
 Upload `token-saver.skill` in the Skills settings of the Claude app, or copy the `token-saver`

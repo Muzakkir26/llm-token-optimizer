@@ -6,6 +6,8 @@ def prepare(template, arm):
     g=lambda *a: subprocess.run(["git","-c","user.name=x","-c","user.email=x@x",*a],cwd=d,capture_output=True)
     g("init","-q"); g("add","-A"); g("commit","-qm","base")
     open(d+"/.git/info/exclude","a").write(".claude\n")
+    if arm not in("with","without"):  # any other setup is a CLAUDE.md file in setups/
+        open(d+"/.git/info/exclude","a").write("CLAUDE.md\n"); shutil.copy(HERE+"/setups/"+arm+".md",d+"/CLAUDE.md")
     if arm=="with":
         shutil.copytree(SKILL,d+"/.claude/skills/token-saver",ignore=shutil.ignore_patterns("__pycache__"))
         subprocess.run(["python3",".claude/skills/token-saver/scripts/hook.py","--install","--project"],cwd=d,capture_output=True,check=True)

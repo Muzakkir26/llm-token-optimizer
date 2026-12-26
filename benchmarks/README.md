@@ -12,6 +12,16 @@
 - **Limits.** One model, three runs per task, short tasks. It does not measure long sessions, other models or
   the skill without its hook.
 
+## Comparison with other skills
+
+`comparison.csv` holds a second set of 120 runs, made later with the same skill version and the same tasks.
+another skill (commit e8c4904) was pasted into `CLAUDE.md`, as its README says. The earlier token-saver was
+rules only, and was also put in `CLAUDE.md` so that it always applied.
+
+Ranges are 95% intervals for total cost against no skill: this skill -15% to -9%, another skill -3% to +4%,
+earlier token-saver -6% to +14%. The last is wide because one of its runs read the whole handbook. Without that
+run it is -4%. The author of this skill ran the comparison and chose the tasks, so check it yourself.
+
 ## Run it again
 
 It uses your Claude account: the original 60 runs cost $4.39. `BUDGET` in `bench.py` stops new runs at $13.50.

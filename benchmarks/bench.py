@@ -1,5 +1,6 @@
 """bench.py sanity          check the graders
-   bench.py 3 "" out.jsonl  run every task 3 times with and without the skill. This costs money."""
+   bench.py 3 "" out.jsonl  run every task 3 times with and without the skill. This costs money.
+   SETUPS=with,without,name adds a setup whose instructions are in setups/name.md"""
 import json,os,re,sys,random,threading,argparse,csv,io,statistics,importlib.util,time,shutil,subprocess
 from concurrent.futures import ThreadPoolExecutor
 import runner
@@ -52,14 +53,14 @@ TASKS={
 "session":("Four-question session",["In lib/, which status code does res.redirect use by default?","What are the default values of the 'etag' and 'query parser' settings?","How does res.clearCookie work?","Which setting is only turned on in one environment, and which environment is that?"],g_sess),
 }
 def main(reps,only,out):
-    jobs=[(t,a,k) for k in range(reps) for t in only for a in("with","without")]
+    jobs=[(t,a,k) for k in range(reps) for t in only for a in os.environ.get("SETUPS","with,without").split(",")]
     random.Random(11).shuffle(jobs); spent=[0.0]; lock=threading.Lock(); f=open(out,"a")
     def do(j):
         t,a,k=j
         with lock:
             if spent[0]>BUDGET: return
         try:
-            r=runner.run_one("T/"+t,TASKS[t][1],a); r["id"]="%s%s%d"%(t,a,k); r.update(task=t,rep=k); r["score"]=TASKS[t][2](r)
+            r=runner.run_one("T/"+t,TASKS[t][1],a); r["id"]=re.sub(r"\W","","%s%s%d"%(t,a,k)); r.update(task=t,rep=k); r["score"]=TASKS[t][2](r)
         except Exception as e: r=dict(task=t,arm=a,rep=k,failed=repr(e)[:300],cost=0)
         with lock: spent[0]+=r["cost"]; f.write(json.dumps(r)+"\n"); f.flush()
     with ThreadPoolExecutor(5) as ex: list(ex.map(do,jobs))
