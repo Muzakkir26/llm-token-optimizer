@@ -48,6 +48,10 @@ def outline_python(text):
     imports = sum(isinstance(n, (ast.Import, ast.ImportFrom)) for n in ast.walk(tree))
     items = []
 
+    def lines_of(node):
+        """The span of a definition, decorators included. ast starts it at the def or class line."""
+        return span(min([node.lineno] + [d.lineno for d in node.decorator_list]), node.end_lineno)
+
     def visit(body, depth):
         for node in body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -55,11 +59,11 @@ def outline_python(text):
                 sig = "%s %s(%s)" % (word, node.name, ast.unparse(node.args))
                 if node.returns:
                     sig += " -> " + ast.unparse(node.returns)
-                items.append((depth, span(node.lineno, node.end_lineno), sig))
+                items.append((depth, lines_of(node), sig))
                 visit(node.body, depth + 1)
             elif isinstance(node, ast.ClassDef):
                 bases = ", ".join(ast.unparse(b) for b in node.bases + [k.value for k in node.keywords])
-                items.append((depth, span(node.lineno, node.end_lineno),
+                items.append((depth, lines_of(node),
                               "class %s%s" % (node.name, "(%s)" % bases if bases else "")))
                 visit(node.body, depth + 1)
             else:
@@ -123,6 +127,49 @@ def closing_line(lines, start, body, fam):
     return body + 1
 
 
+def marker_end(text, at, ext):
+    """Where a decorator, annotation or attribute such as @Get("/x") or #[test] ends, or None if there is none at `at`."""
+    if ext == ".cs":
+        sign = r"\[(?!\s*(?:assembly|module)\s*:)"
+    elif ext in (".c", ".h", ".cc", ".cpp", ".hpp"):
+        sign = r"\[(?=\[)"
+    elif ext in (".rs", ".php"):
+        sign = r"#\["
+    else:
+        sign = r"@(?!(?:file:|interface\b))(?:[\w$]+(?:[.:][\w$]+)*|(?=\())"
+    m = re.compile(sign).match(text, at)
+    if not m:
+        return None
+    i, depth = m.end(), m.group().count("[")
+    if not depth and text[i:i + 1] != "(":
+        return i
+    # Find the bracket that closes it. Brackets in strings and comments do not count, and a Rust ' is not a quote.
+    token = re.compile(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`|" +
+                       ("" if ext == ".rs" else r"'(?:\\.|[^'\\\n])*'|") + r"[()\[\]{}]", re.S)
+    for t in token.finditer(text, i, i + 50000):
+        depth += (t.group() in "([{") - (t.group() in ")]}")
+        if depth == 0:
+            return t.end()
+    return None
+
+
+def find_markers(text, ext):
+    """{line: (first line of its markers, column after those on the line itself)}, counted from 0."""
+    found, done = {}, 0
+    gap = re.compile(r"(?:\s+|//[^\n]*|/\*.*?\*/)*", re.S)
+    for m in re.finditer(r"(?m)^[ \t]*(?=[@#\[])", text):
+        if m.end() < done:
+            continue
+        at, end = m.end(), marker_end(text, m.end(), ext)
+        while end is not None:
+            at = gap.match(text, end).end()
+            done, end = at, marker_end(text, at, ext)
+        if at > m.end():
+            line = text.count("\n", 0, at)
+            found[line] = (text.count("\n", 0, m.end()), at - text.rfind("\n", 0, at) - 1)
+    return found
+
+
 def outline_regex(text, ext):
     fam = family(ext)
     # Blank out block comments but keep their newlines, so line numbers hold.
@@ -136,8 +183,12 @@ def outline_regex(text, ext):
         imports = single + sum(b.count('"') // 2 for b in blocks)
     else:
         imports = sum(bool(re.match(IMPORTS[fam], ln)) for ln in lines)
+    markers = {} if fam in ("go", "ruby", "shell") else find_markers(text, ext)
     found = []
     for i, line in enumerate(lines):
+        first, column = markers.get(i, (i, 0))
+        if line[:column].strip():  # @Test fun a() on one line
+            line = re.match(r"\s*", line).group() + line[column:]
         if line.lstrip().startswith(("//", "*", "#", "@")) or re.match(IMPORTS.get(fam, r"(?!)"), line):
             continue
         if ext in (".h", ".hpp"):  # headers hold declarations, so allow a trailing ';'
@@ -155,7 +206,7 @@ def outline_regex(text, ext):
         sig = re.sub(r"\s*(?:\{|=>\s*\{?)\s*$", "", sig)
         opens = lines[j].rstrip().endswith("{") or (j + 1 < len(lines) and lines[j + 1].strip() == "{")
         end = closing_line(lines, i, j, fam) if opens or fam == "ruby" else j + 1
-        found.append((len(m.group(1).expandtabs(4)), i + 1, sig, end))
+        found.append((len(m.group(1).expandtabs(4)), first + 1, sig, end))
     items, stack = [], []
     for indent, line_no, sig, end in found:
         while stack and stack[-1] >= indent:

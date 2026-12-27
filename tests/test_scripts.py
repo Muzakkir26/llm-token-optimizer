@@ -234,6 +234,69 @@ class Skim(unittest.TestCase):
         self.assertIn("L2-4  class A(B)", out)
         self.assertIn("L3-4  async def f(self, x: int=1) -> str", out)
 
+    DECORATED = ("import functools\n\n@functools.lru_cache\ndef compute(x):\n    return x * 2\n\n"
+                 "@app.route(\n    '/pay',\n)\n@login_required\ndef pay():\n    pass\n\n"
+                 "@retry\nasync def fetch():\n    pass\n\n"
+                 "@dataclass\n@final\nclass Order(Base):\n    @property\n    def total(self):\n        return 1\n\n"
+                 "    def plain(self):\n        return 2\n")
+
+    def test_decorated_function(self):
+        self.assertIn("\nL3-5  def compute(x)\n", self.skim("a.py", self.DECORATED))
+
+    def test_function_with_several_decorators(self):
+        self.assertIn("\nL7-12  def pay()\n", self.skim("a.py", self.DECORATED))
+
+    def test_decorated_async_function(self):
+        self.assertIn("\nL14-16  async def fetch()\n", self.skim("a.py", self.DECORATED))
+
+    def test_decorated_class(self):
+        self.assertIn("\nL18-26  class Order(Base)\n", self.skim("a.py", self.DECORATED))
+
+    def test_nested_decorated_function(self):
+        self.assertIn("\n  L21-23  def total(self)\n", self.skim("a.py", self.DECORATED))
+        inner = "def outer():\n    @wraps(f)\n    def inner():\n        pass\n    return inner\n"
+        self.assertIn("\nL1-5  def outer()\n  L2-4  def inner()\n", self.skim("a.py", inner))
+
+    def test_undecorated_function_starts_at_its_own_line(self):
+        self.assertIn("\n  L25-26  def plain(self)\n", self.skim("a.py", self.DECORATED))
+        self.assertEqual(self.skim("a.py", self.DECORATED, "--show", "plain").split("\n", 1)[1],
+                         "25\t    def plain(self):\n26\t        return 2\n")
+
+    def test_show_prints_decorators_with_their_line_numbers(self):
+        for name, first, last in (("compute", 3, 5), ("pay", 7, 12), ("fetch", 14, 16), ("Order", 18, 26), ("total", 21, 23)):
+            head, body = self.skim("a.py", self.DECORATED, "--show", name).split("\n", 1)
+            self.assertTrue(head.endswith(":%d-%d" % (first, last)), head)
+            lines = self.DECORATED.split("\n")
+            self.assertEqual(body, "".join("%d\t%s\n" % (n, lines[n - 1]) for n in range(first, last + 1)))
+
+    def test_show_does_not_repeat_a_decorated_method(self):
+        same_name = "@one\nclass Run:\n    @two\n    def run(self):\n        pass\n"
+        self.assertEqual(self.skim("a.py", same_name, "--show", "run").count("@two"), 1)
+
+    def test_markers_above_definitions_in_other_languages(self):
+        for name, text, wants in (
+                ("a.ts", "@Component({\n  // don't )\n  template: `(`,\n})\n@Other\nexport class A {\n  @Input() size = 1;\n  go() {\n  }\n\n"
+                         "  @Listen('a)')\n  hear() {\n  }\n  @Input() set big(v) {\n  }\n}\n",
+                 ["L1-16  export class A", "L8-9  go()", "L11-13  hear()", "L14-15  set big(v)"]),
+                ("A.java", "@Service\npublic class A {\n  @Inject private Bar bar;\n  void a() {\n  }\n\n  @Path(\n    \"/x\")\n  // why\n"
+                           "  @Transactional\n  public void pay() {\n  }\n  @Override public void b() {\n  }\n}\n",
+                 ["L1-15  public class A", "L4-5  void a()", "L7-12  public void pay()", "L13-14  public void b()"]),
+                ("a.kt", "@file:JvmName(\"X\")\nclass B {\n}\n@Test fun a() {\n}\n", ["L2-3  class B", "L4-5  fun a()"]),
+                ("a.rs", "#![no_std]\nmod m {\n}\n#[derive(Debug)]\n/// Doc\n#[serde(rename = \"]\")]\npub struct S<'a> {\n}\n#[test]\nfn a() {\n}\n"
+                         "#[inline] fn b() {\n}\n",
+                 ["L2-3  mod m", "L4-8  pub struct S<'a>", "L9-11  fn a()", "L12-13  fn b()"]),
+                ("a.cs", "[assembly: X]\nclass A {\n  [HttpGet(\"a]\")]\n  [Authorize]\n  public int Go() {\n  }\n}\n",
+                 ["L2-7  class A", "L3-6  public int Go()"]),
+                ("a.php", "<?php\n#[Route('/a')]\nfunction go() {\n}\n# note\nfunction b() {\n}\n", ["L2-4  function go()", "L6-7  function b()"]),
+                ("a.cpp", "[[nodiscard]]\nint go() {\n}\n", ["L1-3  int go()"]),
+                ("a.js", "@broken(\nfunction a() {\n}\n", ["L2-3  function a()"])):
+            out = self.skim(name, text)
+            self.assertEqual([ln.strip() for ln in out.splitlines()[2:]], wants, name)
+
+    def test_show_prints_markers_in_other_languages(self):
+        java = "class A {\n  @Transactional\n  void pay() {\n  }\n}\n"
+        self.assertEqual(self.skim("A.java", java, "--show", "pay").split("\n", 1)[1], "2\t  @Transactional\n3\t  void pay() {\n4\t  }\n")
+
     def test_js(self):
         out = self.skim("a.js", "app.use = function use(fn) {\n  run(() => {\n  });\n};\n"
                                 "class A {\n  go(a,\n     b) {\n    if (a) {\n    }\n  }\n}\n")
