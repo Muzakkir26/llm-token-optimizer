@@ -322,6 +322,76 @@ def cut_long_lines(command, stdout):
     return "[llm-token-optimizer: %d very long lines cut %s. Use grep -o for more of one]\n%s" % (cut, where, "\n".join(out))
 
 
+LISTING = re.compile(r"(?:^|[;&|(]\s*)(?:find|fd|fdfind|git\s+ls-files|(?:rg|ag|[ef]?grep|git\s+grep)\b[^|;&]*\s(?:-[a-zA-Z]*l|--files))\b", re.M)
+GROUP_NOTE = "[llm-token-optimizer: the same lines, grouped. Indented lines belong to the file or folder above them]\n"
+DRIVE = r"(?:[A-Za-z]:(?=[/\\]))?"
+# path:12:text, path-12-text (a line around a match), or path:text
+FOUND = re.compile(r"(%s[^:\n]{1,250}?)(?::(?=\d+:)|-(?=\d+-))|(%s[^\s:]*[/\\.][^\s:]*):" % (DRIVE, DRIVE))
+IN_FOLDER = re.compile(r"(%s[^:\n]{0,250}[/\\])[^/\\:\n]+" % DRIVE)
+
+
+def runs(lines, key, header):
+    """Put neighbouring lines with the same key(line) = (name, rest) under one header.
+
+    Headers and grouped lines come back as tuples, so that a second pass leaves them alone."""
+    out, i = [], 0
+    while i < len(lines):
+        name, rest = key(lines[i])
+        group, j = [rest], i + 1
+        while name and j < len(lines):
+            step = 2 if lines[j] == "--" and j + 1 < len(lines) else 1  # grep puts -- between separate places
+            other, rest = key(lines[j + step - 1])
+            if other != name:
+                break
+            group += ([None] if step == 2 else []) + [rest]
+            j += step
+        if name and len(group) > 1:
+            out.append((header % name,))
+            out += [("--" if g is None else "  " + g,) for g in group]
+        else:
+            out.append(lines[i])
+            j = i + 1
+        i = j
+    return out
+
+
+def group_paths(text, listing=False):
+    """Search results or a file list with each repeated path written once, or None if that saves little."""
+    lines = text.split("\n")
+    if len(text) < 1500 or any(ln[:2] == "  " for ln in lines):  # indented lines could be taken for grouped ones
+        return None
+
+    def by_file(line):
+        m = None if listing or isinstance(line, tuple) else FOUND.match(line)
+        name = m and (m.group(1) or m.group(2))
+        return (name, line[m.end():]) if name and re.search(r"[/\\.]", name) else (None, line)
+
+    def by_folder(line):
+        m = None if isinstance(line, tuple) else IN_FOLDER.match(line)
+        # In search results the folder has to end before the first colon, and in a list the line is only a path.
+        if not m or (listing and m.end() < len(line)) or (not listing and line[m.end():m.end() + 1] != ":"):
+            return None, line
+        return m.group(1), line[m.end(1):]
+
+    new = "\n".join(ln[0] if isinstance(ln, tuple) else ln for ln in runs(runs(lines, by_file, "%s:"), by_folder, "%s"))
+    return GROUP_NOTE + new if len(new) + len(GROUP_NOTE) < 0.85 * len(text) else None
+
+
+def after_search(event):
+    """Claude Code's own Grep and Glob."""
+    response = event.get("tool_response")
+    if not isinstance(response, dict):
+        return None
+    if isinstance(response.get("content"), str) and response["content"]:
+        new = group_paths(response["content"])
+        return new and {"hookEventName": "PostToolUse", "updatedToolOutput": dict(response, content=new)}
+    names = response.get("filenames")
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return None
+    new = group_paths("\n".join(names), listing=True)
+    return new and {"hookEventName": "PostToolUse", "updatedToolOutput": dict(response, filenames=new.split("\n"))}
+
+
 def after_app(event):
     """JSON text from an MCP tool."""
     blocks = event.get("tool_response")
@@ -360,6 +430,8 @@ def after_bash(event):
         return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
     lighter = None if tidy.PRINTS_FILE.search(command) else tidy.shorter(stdout)
     lighter = TABLE_NOTE + lighter if lighter else cut_long_lines(command, stdout)
+    if not path and (SEARCH.search(command) or LISTING.search(command)):
+        lighter = group_paths(lighter or stdout, bool(LISTING.search(command))) or lighter
     # Claude Code shows only a preview of output it has saved, so do not send more than that costs.
     if lighter and (not path or len(lighter) < limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000)):
         new["stdout"] = lighter
@@ -431,7 +503,8 @@ def run_hook():
             return
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         kind = (event.get("hook_event_name"), event.get("tool_name"))
-        handler = {("PreToolUse", "Read"): before_read, ("PostToolUse", "Bash"): after_bash,
+        handler = {("PostToolUse", "Grep"): after_search, ("PostToolUse", "Glob"): after_search,
+                   ("PreToolUse", "Read"): before_read, ("PostToolUse", "Bash"): after_bash,
                    ("SessionStart", None): session_start}.get(kind)
         if kind[0] == "PostToolUse" and str(kind[1]).startswith("mcp__"):
             handler = after_app
@@ -466,7 +539,7 @@ def settings(project, install):
     before = json.dumps(data)
     hooks = data.setdefault("hooks", {})
     installed = any(is_ours(h) for groups in hooks.values() for group in groups for h in group.get("hooks", []))
-    for name, matcher in (("SessionStart", "startup|clear|compact"), ("PreToolUse", "Read"), ("PostToolUse", "Bash|mcp__.*")):
+    for name, matcher in (("SessionStart", "startup|clear|compact"), ("PreToolUse", "Read"), ("PostToolUse", "Bash|Grep|Glob|mcp__.*")):
         groups = []
         for group in hooks.get(name, []):
             rest = [h for h in group.get("hooks", []) if not is_ours(h)]

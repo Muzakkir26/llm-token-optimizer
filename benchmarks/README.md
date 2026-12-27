@@ -62,6 +62,14 @@ Single tasks vary a lot. On Haiku the change ran from -33% (connected app) to +8
 bundled files). On Sonnet it ran from -37% (connected app) to +3.0% (search with bundled files). The JSON answers were graded
 again later with a check that also covers the totals, and all were right.
 
+## Version 1.4
+
+`version-1.4.csv` holds 48 runs on two new tasks in a made-up project of 113 files in deep folders: which callers use a function
+wrongly, and which services and classes have no tests. Sonnet had 3 runs per side and Haiku 5, against no skill and against
+version 1.3.2. The intervals are in the main README. On Sonnet the grouping saved more. On Haiku it made no clear
+difference to version 1.3.2: the file question got cheaper and the search question dearer, and single runs vary a lot. The task was
+made to suit the new feature, with long paths and many matches. In small projects with short paths it is rarely used.
+
 ## Run it again
 
 It uses your Claude account: the original 60 runs cost $4.39. `BUDGET` in `bench.py` stops new runs at $13.50.
@@ -75,7 +83,7 @@ python3 bench.py sanity
 python3 bench.py 3 "" new-results.jsonl
 ```
 
-For the document, chat, new and app tasks, build their files and pick a set:
+For the document, chat, new, app and deep-folder tasks, build their files and pick a set:
 
 ```sh
 pip install python-docx openpyxl python-pptx reportlab pypdf
@@ -84,7 +92,7 @@ python3 build_more.py
 SET=documents MODEL=haiku python3 bench.py 6 "" documents.jsonl
 ```
 
-The sets are `documents`, `calculations`, `mixed-chat`, `explain-chat`, `new` and `app`. Their questions and graders are in
+The sets are `documents`, `calculations`, `mixed-chat`, `explain-chat`, `new`, `app` and `deep`. Their questions and graders are in
 `more_tasks.py`. Those runs were first made with several separate scripts. They were joined into these files afterwards, and the
 task files they build were compared with the originals.
 

@@ -293,6 +293,18 @@ class Skim(unittest.TestCase):
             out = self.skim(name, text)
             self.assertEqual([ln.strip() for ln in out.splitlines()[2:]], wants, name)
 
+    def test_less_common_definitions(self):
+        for name, text, want in (("A.java", "public @interface Role {\n  int value();\n}\n", ["L1-3  public @interface Role", "L2  int value();"]),
+                                 ("a.kt", "operator fun get(n: Int): T = x\nannotation class B\n", ["L1  operator fun get(n: Int): T = x", "L2  annotation class B"]),
+                                 ("a.rs", "extern \"C\" fn main() {\n}\n", ["L1-2  extern \"C\" fn main()"]),
+                                 ("A.cs", "interface A {\n  void Go();\n}\n", ["L1-3  interface A", "L2  void Go();"]),
+                                 ("a.h", "int go(int a,\n  const struct b *c);\n", None)):
+            out = [ln.strip().rstrip(";") for ln in self.skim(name, text).splitlines()[2:]]
+            if want:
+                self.assertEqual(out, [w.rstrip(";") for w in want], name)
+            else:
+                self.assertEqual(len(out), 1, name)
+
     def test_show_prints_markers_in_other_languages(self):
         java = "class A {\n  @Transactional\n  void pay() {\n  }\n}\n"
         self.assertEqual(self.skim("A.java", java, "--show", "pay").split("\n", 1)[1], "2\t  @Transactional\n3\t  void pay() {\n4\t  }\n")
@@ -460,6 +472,45 @@ class Hook(unittest.TestCase):
         self.assertEqual(run("hook.py", "--install", env=self.env).returncode, 0)
         with open(path + ".llm-token-optimizer.bak") as fh:
             self.assertEqual(fh.read(), '{"model": "original"}')
+
+    DEEP = "services/billing/src/main/java/com/northwind/billing/internal/client/"
+
+    def test_search_results_are_grouped_without_loss(self):
+        lines = ["%sInvoice.java:%d:    call(%d);" % (self.DEEP, n, n) for n in range(1, 20)]
+        lines += ["--", self.DEEP + "Invoice.java-40-  // near", self.DEEP + "Invoice.java:41:\tcall(41);"]
+        lines += ["%sOther%d.java:7:call();" % (self.DEEP, n) for n in range(9)] + ["src/a.js:1:x"]
+        text = "\n".join(lines)
+        out = self.send(self.bash("grep -rn call .", text))["updatedToolOutput"]["stdout"].split("\n")
+        self.assertIn("grouped", out[0])
+        self.assertEqual(out[1:4], [self.DEEP + "Invoice.java:", "  1:    call(1);", "  2:    call(2);"])
+        self.assertEqual(out[20:25], ["  19:    call(19);", "--", "  40-  // near", "  41:\tcall(41);", self.DEEP])
+        self.assertEqual(out[25], "  Other0.java:7:call();")
+        self.assertEqual(out[-1], "src/a.js:1:x")
+        self.assertIsNone(self.send(self.bash("python3 report.py", text)), "only searches and lists are grouped")
+        self.assertIsNone(self.send(self.bash("grep -rn call .; cat b", text + "\n  indented")), "would look grouped")
+        self.assertIsNone(self.send(self.bash("grep -rn call .", "\n".join(lines[:5]))), "too short to matter")
+
+    def test_file_lists_are_grouped(self):
+        names = [self.DEEP + "File%d.java" % n for n in range(30)]
+        want = [self.DEEP] + ["  File%d.java" % n for n in range(30)]
+        for command in ("find . -name '*.java'", "git ls-files", "rg -l call", "rg --files", "grep -rl call ."):
+            out = self.send(self.bash(command, "\n".join(names)))["updatedToolOutput"]["stdout"]
+            self.assertEqual(out.split("\n")[1:], want, command)
+
+    def test_built_in_search_tools(self):
+        def tool(name, response):
+            return self.send({"hook_event_name": "PostToolUse", "tool_name": name, "tool_input": {}, "tool_response": response})
+        names = [self.DEEP + "File%d.java" % n for n in range(30)]
+        out = tool("Glob", {"filenames": names, "numFiles": 30})["updatedToolOutput"]
+        self.assertEqual((out["filenames"][1:3], out["numFiles"]), ([self.DEEP, "  File0.java"], 30))
+        self.assertEqual(tool("Grep", {"mode": "files_with_matches", "filenames": names})["updatedToolOutput"]["filenames"][1], self.DEEP)
+        out = tool("Grep", {"mode": "content", "filenames": [], "content": "\n".join(n + ":3:x" for n in names)})["updatedToolOutput"]
+        self.assertEqual(out["content"].split("\n")[1:3], [self.DEEP, "  File0.java:3:x"])
+        windows = "\n".join("C:\\work\\project\\source\\folder\\file.ts:%d:x" % n for n in range(60))
+        out = tool("Grep", {"mode": "content", "filenames": [], "content": windows})["updatedToolOutput"]
+        self.assertEqual(out["content"].split("\n")[1:3], ["C:\\work\\project\\source\\folder\\file.ts:", "  0:x"])
+        for same in ({"filenames": names[:3]}, {"filenames": []}, {"mode": "count", "content": ""}, "text", None):
+            self.assertIsNone(tool("Grep", same))
 
     def test_empty_name_in_cat(self):
         with open(self.big) as fh:

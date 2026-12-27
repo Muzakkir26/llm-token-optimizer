@@ -85,4 +85,11 @@ def sets(has, load, same):
                                     has(*[o["order_id"] for o in right["refunds"]], *[money(o["total_cents"]) for o in right["refunds"]])),
             "search with bundled files": ("t_min", ["Where is formatMoney defined, and which source files call it?"],
                                           has(r"src/money\.js", "cart", "invoice", "refund"))}
+    if os.path.exists("T/deep.json"):
+        with open("T/deep.json") as fh:
+            right = json.load(fh)
+        out["deep"] = {
+            "search in deep folders": ("t_deep", ["Which callers of RetryPolicy.of can never retry, and why?"], has(*right["wrong"])),
+            "files in deep folders": ("t_deep", ["Which services have no tests at all, and which clients in the billing service have no test?"],
+                                      has(*right["untested"]))}
     return out

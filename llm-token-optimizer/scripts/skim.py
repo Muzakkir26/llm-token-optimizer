@@ -77,9 +77,9 @@ def outline_python(text):
     return imports, items
 
 
-MODS = r"(?:(?:export|default|declare|public|private|protected|internal|static|final|abstract|async|override|open|sealed|virtual|readonly|partial|data|inline|extern|unsafe|suspend|synchronized|native|fileprivate|mutating|get|set|pub(?:\([^)]*\))?)\s+)*"
-TYPES = r"(?:class|interface|enum|struct|trait|record|object|namespace|protocol|extension|impl|mod|union)"
-NOT_CALLS = r"(?!(?:if|for|while|switch|catch|return|else|do|new|throw|await|using|lock|elseif|foreach|sizeof|typeof|function|super|this|case|delete|yield|match|when|guard)\b)"
+MODS = r"(?:(?:export|default|declare|public|private|protected|internal|static|final|abstract|async|override|open|sealed|virtual|readonly|partial|data|inline|extern|unsafe|suspend|synchronized|native|fileprivate|mutating|get|set|operator|infix|tailrec|external|annotation|value|inner|actual|expect|strictfp|pub(?:\([^)]*\))?)\s+)*"
+TYPES = r"(?:class|@?interface|enum|struct|trait|record|object|namespace|protocol|extension|impl|mod|union)"
+NOT_CALLS = r"(?!(?:if|for|while|switch|catch|return|else|do|new|throw|await|using|lock|elseif|foreach|sizeof|typeof|function|super|this|case|delete|yield|assert|goto|match|when|guard)\b)"
 
 PATTERNS = {
     "js": [
@@ -92,7 +92,7 @@ PATTERNS = {
         r"(?P<method>)" + MODS + r"\*?" + NOT_CALLS + r"[\w$#]+\s*(?:<[^>]*>)?\([^;]*(?:\{|[,(])\s*$",
     ],
     "go": [r"func\s+", r"type\s+\w+"],
-    "rust": [MODS + TYPES + r"\b", MODS + r"(?:const\s+|async\s+|unsafe\s+)*fn\s+\w+", r"macro_rules!\s*\w+"],
+    "rust": [MODS + TYPES + r"\b", MODS + r"(?:const\s+|async\s+|unsafe\s+|extern\s+(?:\"[^\"]*\"\s+)?)*fn\s+\w+", r"macro_rules!\s*\w+"],
     "ruby": [r"(?:class|module)\s+\w", r"def\s+\S+"],
     "shell": [r"(?:function\s+)?[\w:.-]+\s*\(\)\s*\{?", r"function\s+[\w:.-]+"],
     "c": [
@@ -191,7 +191,7 @@ def outline_regex(text, ext):
             line = re.match(r"\s*", line).group() + line[column:]
         if line.lstrip().startswith(("//", "*", "#", "@")) or re.match(IMPORTS.get(fam, r"(?!)"), line):
             continue
-        if ext in (".h", ".hpp"):  # headers hold declarations, so allow a trailing ';'
+        if ext in (".h", ".hpp", ".java", ".cs"):  # these hold declarations, so allow a trailing ';'
             line = re.sub(r";\s*$", "", line)
         m = pattern.match(line)
         if not m:

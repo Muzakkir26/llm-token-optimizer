@@ -88,6 +88,9 @@ One row is a loss: on Sonnet, JSON printed by a command cost more, though the ru
 
 Version 1.3 fixed errors and was checked on six log, search and app tasks: -19% (-24% to -14%) on Sonnet 5.6 and -10% (-16% to -3%) on Haiku 5.5. All answers were correct.
 
+Version 1.4 groups search results and file lists. On two new tasks in a project with deep folders: -19% (-24% to -12%) on Sonnet 5.6 and -22% (-36% to -6%) on Haiku 5.5 against no skill.
+Against version 1.3.2 it was -10% (-17% to -1%) on Sonnet 5.6 and +1% (-18% to +24%) on Haiku 5.5. All 48 answers were correct.
+
 ## Install
 
 **Claude Code.** This installs the skill and turns on its automatic mode. It needs version 2.1.275 or later, and Python 3.9 or later.
@@ -137,6 +140,8 @@ the current project, and `--uninstall` to remove them. Start a new session after
   Diffs are left alone.
 - **Data from connected apps and commands.** JSON over 3,000 characters becomes a table with every value kept. In searches,
   lines over 2,000 characters are cut around the match.
+- **Search results and file lists.** When many lines start with the same file or folder, it is written once above them.
+  Nothing is removed. This also works for Claude Code's own Grep and Glob.
 
 Commands that exit with an error or are stopped are not shortened. If the hook itself fails, the call goes ahead as
 normal. Files outside the project, and files covered by a deny or ask rule for Read, are left to Claude

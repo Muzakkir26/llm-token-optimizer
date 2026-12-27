@@ -207,6 +207,34 @@ def app_tasks():
               '{style:"currency",currency:t}).format(e/100)}' + bundle(260) + "\n")
 
 
+def deep_tasks():
+    """A project with deep folders: six services with 14 callers of RetryPolicy.of each."""
+    random.seed(23)
+    parts = ["Order", "Invoice", "Ledger", "Refund", "Shipment", "Customer", "Coupon", "Payout", "Stock", "Email", "Report", "Tax", "Quote", "Audit"]
+    services = ["billing", "catalog", "checkout", "fulfilment", "identity", "notifications"]
+    wrong, untested = [], ["fulfilment", "identity"]
+    slow = random.sample([(s, p) for s in services for p in parts], 4)
+    for service in services:
+        base = "T/t_deep/services/%s/src/%%s/java/com/northwind/platform/%s/internal/client" % (service, service)
+        for part in parts:
+            name = service.capitalize() + part + "Client"
+            limit = random.randrange(2000, 9000, 500)
+            wait = limit + 1500 if (service, part) in slow else limit - random.randrange(500, 1500, 100)
+            wrong += [name] if (service, part) in slow else []
+            write(base % "main" + "/%s.java" % name, "package com.northwind.platform.%s.internal.client;\n\npublic class %s {\n"
+                  "    private final RetryPolicy policy = RetryPolicy.of(%d, %d, %d);\n\n    public String fetch(String id) {\n"
+                  "        return policy.run(() -> Http.get(\"/%s/\" + id));\n    }\n}\n"
+                  % (service, name, random.randint(2, 6), wait, limit, part.lower()))
+            if service not in untested and random.random() < 0.6:
+                write(base % "test" + "/%sTest.java" % name, "package com.northwind.platform.%s.internal.client;\n\nclass %sTest {\n"
+                      "    void fetches() {\n        new %s().fetch(\"1\");\n    }\n}\n" % (service, name, name))
+    write("T/t_deep/services/common/src/main/java/com/northwind/platform/common/RetryPolicy.java",
+          "package com.northwind.platform.common;\n\npublic class RetryPolicy {\n"
+          "    /** @param waitMs pause between attempts, must be below timeoutMs or the retry never happens */\n"
+          "    public static RetryPolicy of(int attempts, int waitMs, int timeoutMs) {\n        return new RetryPolicy();\n    }\n}\n")
+    write("T/deep.json", json.dumps({"wrong": wrong, "untested": untested}))
+
+
 if __name__ == "__main__":
     folder(DOCS)
     converted_and_made_up()
@@ -216,4 +244,5 @@ if __name__ == "__main__":
     shutil.copytree("T/session", "T/longchat", dirs_exist_ok=True)
     new_tasks()
     app_tasks()
+    deep_tasks()
     print("ready")

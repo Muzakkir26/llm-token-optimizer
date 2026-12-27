@@ -122,11 +122,11 @@ def new():
     return table(["Test", SONNET, HAIKU], body)
 
 
-def latest():
-    """The sentence about version 1.3."""
-    parts = [[r for r in rows("version-1.3.csv", model=m)] for m in (SONNET, HAIKU)]
-    return " and ".join("%s (%s) on %s" % (change(p, "task", "setup", "version 1.3", "no skill"),
-                                           interval(p, "task", "setup", "version 1.3", "no skill"), m)
+def latest(version, old="no skill"):
+    """The figures in the sentences about one version."""
+    parts = [rows("version-%s.csv" % version, model=m) for m in (SONNET, HAIKU)]
+    return " and ".join("%s (%s) on %s" % (change(p, "task", "setup", "version " + version, old),
+                                           interval(p, "task", "setup", "version " + version, old), m)
                         for p, m in zip(parts, (SONNET, HAIKU)))
 
 
@@ -136,8 +136,11 @@ def main():
     for name, make in (("first", first), ("documents", documents), ("chats", chats), ("new", new)):
         text, n = re.subn(r"(?s)(<!-- table: %s -->\n).*?(\n<!-- end -->)" % name, lambda m: m[1] + make() + m[2], text)
         assert n == 1, name
-    text, n = re.subn(r"(six log, search and app tasks: ).*?(\. All answers)", lambda m: m[1] + latest() + m[2], text)
-    assert n == 1, "version 1.3"
+    for start, figures, end in ((r"six log, search and app tasks: ", latest("1.3"), r"\. All answers"),
+                                (r"project with deep folders: ", latest("1.4"), r" against no skill"),
+                                (r"Against version 1\.3\.2 it was ", latest("1.4", "version 1.3.2"), r"\. All")):
+        text, n = re.subn("(%s).*?(%s)" % (start, end), lambda m: m[1] + figures + m[2], text)
+        assert n == 1, start
     if "--check" in sys.argv:
         sys.exit("README.md does not match the CSV files. Run benchmarks/tables.py" if text != old else 0)
     with open(README, "w", encoding="utf-8", newline="\n") as fh:
