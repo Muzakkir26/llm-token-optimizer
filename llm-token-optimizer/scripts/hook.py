@@ -39,6 +39,7 @@ import warnings
 from itertools import islice
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 from compress import compress_log  # noqa: E402
 import count_tokens as counter  # noqa: E402
 from count_tokens import count_tokens, is_dense  # noqa: E402
@@ -48,13 +49,13 @@ import tidy  # noqa: E402
 
 counter._encoder_tried = True  # the estimate is enough here, and tiktoken may try to download a file on every call
 
-RULES = """Working rules for this session, to save tokens without losing quality:
-- Do independent steps in one turn: combine shell commands and send tool calls together.
-- Search first, then read only the ranges you need. Do not print files or output you will not use.
+RULES = """Rules for this session, to save tokens without losing quality:
+- Do independent steps in one turn: combine shell commands and tool calls.
+- Search first, then read only the ranges you need. Do not print what you will not use.
 - Edit in place. Do not reread a file after a successful edit.
 - Reply with the answer first, in short plain sentences, and stop when it is covered. Leave out background, examples,
   options and offers nobody asked for, recaps, and anything the user already has.
-- Keep every test, check, warning and caveat that matters."""
+- Finish the task, edits included, before you reply. Keep every test, check, warning and caveat that matters."""
 CACHE = os.path.join(os.path.expanduser("~"), ".cache", "llm-token-optimizer")
 SKIP_EXTS = {".pdf", ".ipynb", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 MAX_BYTES = 5_000_000
@@ -615,7 +616,8 @@ def after_bash(event):
             stdout = fh.read()
     command = event["tool_input"].get("command", "")
     new = {k: v for k, v in response.items() if not k.startswith("persistedOutput")}
-    swapped = outline_cats(event, command, stdout)
+    # When Claude Code has saved the output, it shows a preview that is shorter than an outline.
+    swapped = stdout if path else outline_cats(event, command, stdout)
     if swapped != stdout:
         new["stdout"] = swapped
         return {"hookEventName": "PostToolUse", "updatedToolOutput": new}

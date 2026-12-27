@@ -29,8 +29,8 @@ On Windows, use `python` if `python3` is not found.
 
 - `--find` is a regular expression. Put every fact you need into one search.
 - Line numbers in documents refer to the extracted text, so use `--lines`, not Read.
-- Pictures, charts and scanned pages have no text. If the answer may be in one, open the page itself.
-- Word headers and footers are listed at the end. Slide footers and the print headers of Excel sheets are not read.
+- Pictures and scanned pages have no text. If the answer may be in one, open the page itself.
+- Charts in Word and PowerPoint, comments, form fields, headers and footers are included. Charts in Excel are not, only their cells.
 - PDF needs `pip install pypdf` or `pdftotext`. Ask before installing.
 - If a message starting with `llm-token-optimizer:` replaces a file, read the ranges you need, or repeat the
   Read to get the whole file.

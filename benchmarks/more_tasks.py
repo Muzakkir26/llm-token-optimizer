@@ -95,6 +95,14 @@ def sets(has, load, same):
                              has("ETag", "Content-Type", "json replacer|replacer", "304|fresh", "absolute|root")),
         "two settings": ("session", ["In lib/application.js, how do app.set, app.enabled and app.render use the settings, and what does the mounted app inherit?"],
                          has("trust proxy", "view cache", "inherit|prototype", "enabled"))}
+    out["details"] = {
+        "clause numbers": ("details", ["In contract.docx, which clause caps the Supplier's yearly liability, and which sub-clause has the higher cap? Give the exact "
+                                       "clause numbers and amounts."], has(r"\b8\.5\b", r"\(c\)|8\.5\.?c", "1,850,000", "6,400,000")),
+        "cell comment": ("details", ["In prices.xlsx, what is the price of article A-1118, and is there anything I should know about it?"],
+                         has("30 June|June 30", r"\b412\b")),
+        "hidden rows": ("details", ["How many articles does prices.xlsx list, and are any of them hidden in Excel? Which ones?"],
+                        has(r"\b238\b", "1040", "1041", "1042", "1077")),
+        "chart values": ("details", ["In review.pptx, in which quarter were returns highest, and how many were there?"], has("Q3", r"\b58\b"))}
     if os.path.exists("T/deep.json"):
         with open("T/deep.json") as fh:
             right = json.load(fh)

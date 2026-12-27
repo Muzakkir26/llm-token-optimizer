@@ -1049,6 +1049,171 @@ class Documents(unittest.TestCase):
 
 
 class Office(unittest.TestCase):
+    """Facts that are stored outside the plain text: list numbers, comments, charts, footers and hidden rows."""
+    SPACES = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+              'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+              'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+    CHART = ('<c:chartSpace><c:chart><c:title><a:p><a:r><a:t>Returns</a:t></a:r></a:p></c:title><c:ser><c:tx><c:pt idx="0"><c:v>Shop</c:v></c:pt></c:tx>'
+             '<c:cat><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:cat>'
+             '<c:val><c:pt idx="0"><c:v>41</c:v></c:pt><c:pt idx="1"><c:v>58</c:v></c:pt></c:val></c:ser></c:chart></c:chartSpace>')
+
+    def office(self, name, parts, *args, script="skim.py"):
+        """The output for an Office file made of {part name: XML}. Relationships are given as "id kind target" lines."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, name)
+            with zipfile.ZipFile(path, "w") as z:
+                for part, text in parts.items():
+                    if part.endswith(".rels"):
+                        text = "<Relationships>%s</Relationships>" % "".join(
+                            '<Relationship Id="%s" Type="x/%s" Target="%s"%s/>' % (
+                                *ln.split(), ' TargetMode="External"' if "://" in ln else "") for ln in text.split("\n"))
+                    z.writestr(part, re.sub(r"^<([\w:]+)", r"<\1 " + self.SPACES, text, count=1))
+            res = run(script, path, *(args or ("--lines", "1-99")))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout
+
+    def numbered(self, body, levels, nums='<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', styles=""):
+        rules = "".join('<w:lvl w:ilvl="%d"><w:start w:val="%d"/><w:numFmt w:val="%s"/><w:lvlText w:val="%s"/></w:lvl>' % level for level in levels)
+        return self.office("a.docx", {
+            "word/document.xml": "<w:document><w:body>%s</w:body></w:document>" % body, "word/styles.xml": "<w:styles>%s</w:styles>" % styles,
+            "word/numbering.xml": '<w:numbering><w:abstractNum w:abstractNumId="0">%s</w:abstractNum>%s</w:numbering>' % (rules, nums)})
+
+    @staticmethod
+    def item(text, level=0, num=1):
+        return ('<w:p><w:pPr><w:numPr><w:ilvl w:val="%d"/><w:numId w:val="%d"/></w:numPr></w:pPr><w:r><w:t>%s</w:t></w:r></w:p>' % (level, num, text))
+
+    def test_word_clause_numbers(self):
+        levels = [(0, 1, "decimal", "%1."), (1, 1, "decimal", "%1.%2"), (2, 1, "lowerLetter", "(%3)"), (3, 3, "upperRoman", "%4)")]
+        body = "".join(self.item(*i) for i in (("Terms",), ("Use", 1), ("Liability",), ("Cap", 1), ("Limits", 1), ("fraud", 2), ("injury", 2), ("deep", 3), ("Term", 1), ("wilful", 2)))
+        out = self.numbered(body, levels)
+        for line in ("1. Terms", "1.1 Use", "2. Liability", "2.1 Cap", "2.2 Limits", "(a) fraud", "(b) injury", "III) deep", "2.3 Term", "(a) wilful"):
+            self.assertRegex(out, r"(?m)\s%s$" % re.escape(line))
+
+    def test_word_lists_that_start_again_or_have_no_number(self):
+        nums = ('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0">'
+                '<w:startOverride w:val="5"/></w:lvlOverride></w:num>')
+        body = "".join(self.item(*i) for i in (("one",), ("two",), ("five", 0, 2), ("six", 0, 2), ("dot", 1), ("unknown", 0, 9), ("none", 0, 0)))
+        out = self.numbered(body, [(0, 1, "decimal", "%1)"), (1, 1, "bullet", "o")], nums)
+        for line in ("1) one", "2) two", "5) five", "6) six", "- dot", "- unknown"):
+            self.assertRegex(out, r"(?m)\s%s$" % re.escape(line))
+        self.assertNotRegex(out, r"[-)] none")
+
+    def test_word_numbers_from_styles_and_in_headings(self):
+        styles = ('<w:style w:styleId="H"><w:name w:val="heading 1"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+                  '<w:style w:styleId="Own"><w:name w:val="Own"/><w:basedOn w:val="H"/></w:style>')
+        line = '<w:p><w:pPr><w:pStyle w:val="%s"/></w:pPr><w:r><w:t>%s</w:t></w:r></w:p>'
+        out = self.numbered(line % ("H", "Scope") + line % ("H", "Fees"), [(0, 1, "decimal", "Article %1")], styles=styles)
+        self.assertIn("# Article 1 Scope", out)
+        self.assertIn("# Article 2 Fees", out)
+
+    def test_word_with_damaged_numbering_is_still_read(self):
+        out = self.office("a.docx", {"word/document.xml": "<w:document><w:body>%s</w:body></w:document>" % self.item("Kept"), "word/numbering.xml": "<broken"})
+        self.assertIn("Kept", out)
+        self.assertIn("WARNING, could not be read: the numbers of numbered paragraphs", out)
+
+    def test_word_links_and_charts(self):
+        out = self.office("a.docx", {
+            "word/document.xml": '<w:document><w:body><w:p><w:hyperlink r:id="r1"><w:r><w:t>the terms</w:t></w:r></w:hyperlink></w:p>'
+                                 '<w:p><w:r><w:drawing><c:chart r:id="r2"/></w:drawing></w:r></w:p></w:body></w:document>',
+            "word/_rels/document.xml.rels": "r1 hyperlink https://example.com/terms\nr2 chart charts/chart1.xml", "word/charts/chart1.xml": self.CHART})
+        self.assertIn("the terms <https://example.com/terms>", out)
+        self.assertIn("[Chart: Returns]", out)
+        self.assertIn("Shop: Q1=41, Q2=58", out)
+
+    def slides(self, **parts):
+        shape = '<p:sp><p:nvSpPr><p:nvPr><p:ph type="%s"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>%s</a:t></a:r></a:p></p:txBody></p:sp>'
+        slide = ('<p:sld><p:cSld><p:spTree>' + shape % ("title", "Plan") + shape % ("ftr", "Draft v3") + '<p:graphicFrame><c:chart r:id="r1"/></p:graphicFrame>'
+                 '</p:spTree></p:cSld></p:sld>')
+        return self.office("a.pptx", dict({
+            "ppt/presentation.xml": '<p:presentation><p:sldIdLst>%s</p:sldIdLst></p:presentation>' % "".join('<p:sldId id="%d" r:id="s%d"/>' % (n, n) for n in (1, 2)),
+            "ppt/_rels/presentation.xml.rels": "s1 slide slides/slide1.xml\ns2 slide slides/slide2.xml", "ppt/slides/slide1.xml": slide, "ppt/slides/slide2.xml": slide,
+            "ppt/slides/_rels/slide1.xml.rels": "r1 chart ../charts/chart1.xml\nr2 comments ../comments/comment1.xml", "ppt/charts/chart1.xml": self.CHART,
+            "ppt/comments/comment1.xml": "<p:cmLst><p:cm><p:text>Check this</p:text></p:cm></p:cmLst>"}, **parts))
+
+    def test_slides_charts_comments_and_footers(self):
+        out = self.slides()
+        for part in ("[Chart: Returns]", "Shop: Q1=41, Q2=58", "Comment: Check this", "- [slide 1-2] Draft v3", "[A chart that could not be read]"):
+            self.assertIn(part, out)
+        self.assertEqual(out.count("Draft v3"), 1)
+
+    def test_damaged_slide_parts_are_named(self):
+        out = self.slides(**{"ppt/slides/slide2.xml": "<broken", "ppt/comments/comment1.xml": "<broken", "ppt/charts/chart1.xml": "<c:chartSpace/>"})
+        self.assertIn("# Slide 1: Plan", out)
+        self.assertIn("WARNING, the comments of this slide could not be read", out)
+        self.assertIn("WARNING, the numbers of this chart could not be read", out)
+        self.assertRegex(out, r"# Slide 2\n(.*\n)+?.*WARNING, this slide could not be read")
+
+    def book(self, *args, script="skim.py", **parts):
+        row = '<row r="%d"%s><c r="A%d" t="inlineStr"><is><t>%s</t></is></c><c r="B%d"%s><v>%s</v></c></row>'
+        rows = '<row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Rate</t></is></c></row>' + "".join(
+            row % (n, ' hidden="1"' if n == 3 else "", n, name, n, ' s="1"', value) for n, name, value in ((2, "Desk", "0.075"), (3, "Lamp", "0.2"), (4, "Sofa", "0.1")))
+        return self.office("a.xlsx", dict({
+            "xl/workbook.xml": '<workbook><sheets>%s</sheets></workbook>' % "".join('<sheet name="%s" r:id="s%d"/>' % (n, k) for k, n in enumerate(("Prices", "Graph", "Old"), 1)),
+            "xl/_rels/workbook.xml.rels": "s1 worksheet worksheets/sheet1.xml\ns2 chartsheet chartsheets/sheet1.xml\ns3 worksheet worksheets/sheet3.xml",
+            "xl/styles.xml": '<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="10"/></cellXfs></styleSheet>',
+            "xl/worksheets/sheet1.xml": '<worksheet><cols><col min="2" max="2" hidden="1"/></cols><sheetData>%s</sheetData><hyperlinks><hyperlink ref="A2" r:id="r2"/></hyperlinks>'
+                                        '<headerFooter><oddHeader>&amp;L&amp;"Arial,Bold"DRAFT &amp;&amp; secret&amp;RPage &amp;P</oddHeader></headerFooter></worksheet>' % rows,
+            "xl/worksheets/_rels/sheet1.xml.rels": "r1 comments ../comments1.xml\nr2 hyperlink https://example.com/desk",
+            "xl/comments1.xml": '<comments><commentList><comment ref="B2"><text><r><t>Only until </t></r><r><t>30 June</t></r></text></comment></commentList></comments>',
+            "xl/worksheets/sheet3.xml": "<broken"}, **parts), *args, script=script)
+
+    def test_sheet_notes(self):
+        out = self.book()
+        for part in ("Desk,0.075", "- Percentages in Excel, given here as fractions (0.075 is 7.5%): column B", "- Hidden rows, listed above like the others: 3",
+                     "- Hidden columns, listed above like the others: B", "- Comment on B2: Only until 30 June", "- Link in A2: https://example.com/desk",
+                     "- Print header: DRAFT & secret | Page", "# Sheet: Graph", "- Only a chart, no cells", "# Sheet: Old", "WARNING, this sheet could not be read"):
+            self.assertIn(part, out)
+        self.assertIn("# Sheet: Prices | 4 rows", self.book("--max", "40"))  # the notes are not counted as rows
+        self.assertIn("comments or links of this sheet could not be read", self.book(**{"xl/comments1.xml": "<broken"}))
+
+    def test_a_found_row_brings_its_comment(self):
+        for out in (self.book("--find", "desk"), self.book("--lines", "2-3"), self.book("--where", "Item=Desk", script="table.py")):
+            self.assertIn("Comment on B2: Only until 30 June", out)
+        out = self.book("--find", "lamp|sofa")
+        self.assertNotIn("Comment", out)
+        self.assertEqual(out.count("(this row is hidden in Excel)"), 1)
+        self.assertEqual(self.book("--find", "desk|until").count("Only until"), 1)  # not twice when it matches itself
+
+    def test_a_found_paragraph_or_slide_brings_its_comment(self):
+        parts = {"word/document.xml": '<w:document><w:body><w:p><w:r><w:t>Fee is 90</w:t><w:footnoteReference w:id="2"/><w:commentReference w:id="4"/></w:r></w:p>'
+                                      '<w:p><w:r><w:t>Term is long</w:t></w:r></w:p></w:body></w:document>',
+                 "word/footnotes.xml": '<w:footnotes><w:footnote w:id="2"><w:p><w:r><w:t>Net of tax</w:t></w:r></w:p></w:footnote></w:footnotes>',
+                 "word/comments.xml": '<w:comments><w:comment w:id="4" w:author="Ana"><w:p><w:r><w:t>Agreed 80</w:t></w:r></w:p></w:comment></w:comments>'}
+        for args in (("--find", "fee is"), ("--lines", "1-1")):
+            out = self.office("a.docx", parts, *args)
+            self.assertIn("Net of tax", out)
+            self.assertIn("Ana: Agreed 80", out)
+        self.assertNotIn("Agreed", self.office("a.docx", parts, "--find", "term"))
+        out = self.office("a.docx", dict(parts, **{"word/comments.xml": "<broken"}))
+        self.assertIn("Net of tax", out)
+        self.assertIn("WARNING, could not be read: the comments", out)
+
+    def test_scripts_run_without_the_script_folder_on_the_path(self):
+        for name in ("skim", "table", "compress", "count_tokens", "hook", "documents"):
+            res = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, name + ".py"), "--help"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, name + res.stderr)
+
+    def test_filled_in_pdf_forms(self):
+        sys.path.insert(0, SCRIPTS)
+        from documents import filled_in
+
+        class Item(dict):
+            def get_object(self):
+                return self
+        parent = Item({"/T": "person", "/FT": "/Tx", "/V": "Ana"})
+        page = {"/Annots": [Item({"/Subtype": "/Widget", "/T": "city", "/FT": "/Tx", "/V": "Oslo"}), Item({"/Subtype": "/Widget", "/Parent": parent}),
+                            Item({"/Subtype": "/Widget", "/T": "smoker", "/FT": "/Btn", "/V": "/Off"}), Item({"/Subtype": "/Widget", "/T": "empty", "/FT": "/Tx"}),
+                            Item({"/Subtype": "/Text", "/Contents": "Check  the date"}), Item({"/Subtype": "/Link"})]}
+        self.assertEqual(filled_in(page), ["[Form field] city: Oslo", "[Form field] person: Ana", "[Form field] smoker: not ticked", "[Note on this page] Check the date"])
+        self.assertEqual(filled_in({}), [])
+        self.assertIn("could not all be read", filled_in({"/Annots": [None]})[0])
+
+    def test_sums_say_that_rows_are_hidden(self):
+        out = self.book("--sum", "Rate", script="table.py")
+        self.assertIn("Rate = 0.375 | rows 3", out)
+        self.assertIn("CAREFUL: 1 of these rows are hidden in Excel, and are included here", out)
+        self.assertNotIn("CAREFUL", self.book("--sum", "Rate", "--where", "Item=Desk", script="table.py"))
+
     def test_document_types_are_refused(self):
         import zipfile
         for head, coding in (("<!--%s-->" % ("x" * 2100), "utf-8"), ('<?xml version="1.0" encoding="utf-16"?>', "utf-16")):

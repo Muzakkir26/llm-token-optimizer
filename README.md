@@ -4,7 +4,7 @@ A Claude skill that cuts token use while aiming to keep answers just as good. It
 assistant and eight scripts that need only Python 3.9 or later.
 PDF files also need `pip install pypdf`.
 
-Current version: **1.6.1**
+Current version: **1.7.0**
 
 | Script | What it does |
 |---|---|
@@ -59,6 +59,10 @@ Four questions about long documents that were not used while building the skill.
 <!-- end -->
 
 These need the hook. With the skill alone, the same questions cost about 21% less on Sonnet and 14% less on Haiku.
+
+Since version 1.7 the scripts also read what Office keeps outside the plain text: automatic clause numbers, comments, chart values, slide
+footers, hidden rows and columns, link addresses, and filled-in PDF form fields. When a search finds a row or paragraph, its comment comes with it.
+On four new questions about such details, the cost was 32% lower on Sonnet and 42% lower on Haiku than without the skill, and all answers were right.
 
 ### Long chats and calculations
 
@@ -138,7 +142,7 @@ python3 ~/.claude/skills/llm-token-optimizer/scripts/hook.py --install
 This adds three hooks to `~/.claude/settings.json` after making a backup. Use `--project` to change only
 the current project, and `--uninstall` to remove them. Start a new session afterwards.
 
-- **Session start.** Adds five short working rules, about 140 tokens. If the project has Word, Excel, PowerPoint,
+- **Session start.** Adds five short working rules, about 150 tokens. If the project has Word, Excel, PowerPoint,
   PDF or Jupyter files, it also names them and says how to search them.
 - **Long files, over 200 lines and about 6,000 tokens.** The first full read, or plain `cat` with or without line numbers, returns an outline. Repeating it returns the file.
 - **Build, test, install and log commands.** Output over 8,000 characters is shortened. Runs of similar lines go first. If

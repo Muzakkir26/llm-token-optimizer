@@ -81,6 +81,28 @@ only added a turn. For files over 6,000 tokens that happened in 1 of 21. These r
 - **"Write docs from code"** (`overview`), an older task that needs most of a 4,600-token file. On Haiku the old limit cost 12% more
   than no skill and the new one 4% less. On Sonnet no outline was shown and the costs are within the usual spread.
 
+## Version 1.7
+
+`version-1.7.csv` holds 450 runs, all made on one day, of no skill, version 1.6.1 and version 1.7. They cost $8.48. Change in cost, with 95% intervals:
+
+| Tasks | Model | Runs per side and task | 1.7 against no skill | 1.7 against 1.6.1 |
+|---|---|---|---|---|
+| The first ten | Sonnet 5.6 | 3 | -17% (-19% to -15%) | -3% (-7% to 0%) |
+| The first ten | Haiku 5.5 | 6 | -15% (-21% to -9%) | -3% (-7% to +1%) |
+| Four details in Office files | Sonnet 5.6 | 3 | -32% (-35% to -28%) | -29% (-33% to -25%) |
+| Four details in Office files | Haiku 5.5 | 5 or 6 | -42% (-46% to -37%) | -27% (-32% to -22%) |
+| Four long documents | Haiku 5.5 | 4 | -48% (-53% to -44%) | +2% (-6% to +10%) |
+
+- **The first ten** were used while building the skill. No answer of version 1.7 lost a point. Version 1.6.1 lost points in 2 of its 60 runs on Haiku.
+  In one of them it explained a bug fix without making it, so the rules now say to finish the task. The bug fix in the argument parser, the task
+  where the skill did worst, went from +16% to +3% on Sonnet. That is within the usual spread.
+- **Four details** (`SET=details`) are new tasks, made to test what version 1.7 adds: automatic clause numbers, a comment on a cell, hidden rows and the
+  values in a chart. They favour this version.
+- **A wrong answer that these runs found.** Asked for a price and anything to know about it, Haiku missed the cell comment "Only until 30 June" in all
+  5 runs with version 1.6.1, and in all 5 with a first try of version 1.7. Without the skill it found it every time. A search showed the row but not
+  its comment. Now it shows both, and all 6 runs were right. The failed runs are in the file as `1.7 first try`.
+- The first ten were measured before that last correction, which changed only how documents are read.
+
 ## Length of the session rules
 
 `rules-length.csv` holds 146 runs. A review suggested shortening the rules the hook adds at the start of a session. A version with 93
@@ -110,7 +132,7 @@ python3 build_more.py
 SET=documents MODEL=haiku python3 bench.py 6 "" documents.jsonl
 ```
 
-The sets are `documents`, `calculations`, `mixed-chat`, `explain-chat`, `new`, `app`, `deep` and `medium`. Their questions and graders are in
+The sets are `documents`, `calculations`, `mixed-chat`, `explain-chat`, `new`, `app`, `deep`, `medium` and `details`. Their questions and graders are in
 `more_tasks.py`. Those runs were first made with several separate scripts. They were joined into these files afterwards, and the
 task files they build were compared with the originals.
 

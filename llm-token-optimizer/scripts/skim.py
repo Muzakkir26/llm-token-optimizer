@@ -21,7 +21,8 @@ import sys
 import warnings
 
 sys.dont_write_bytecode = True
-from documents import DOCUMENTS, SHEETS, DocumentError  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
+from documents import DOCUMENTS, HIDDEN, SHEETS, DocumentError  # noqa: E402
 from count_tokens import read_text, walk  # noqa: E402
 
 WIDTH = 160
@@ -365,9 +366,13 @@ def outline_sheets(text):
     starts = [i for i, ln in enumerate(lines) if ln.startswith("# Sheet: ")]
     for n, i in enumerate(starts):
         end = starts[n + 1] if n + 1 < len(starts) else len(lines)
-        rows = [k for k in range(i + 1, end) if lines[k].strip()]
+        rows = [k for k in range(i + 1, end) if re.match(r"\d+: ", lines[k])]
+        notes = [k for k in range(i + 1, end) if lines[k].startswith("- ")]
         items.append((0, span(i + 1, rows[-1] + 1 if rows else None), "%s | %d rows" % (lines[i], len(rows))))
         items += [(1, span(k + 1), clip(lines[k], 300 if k == rows[0] else WIDTH)) for k in rows[:4]]
+        items += [(1, span(k + 1), clip(lines[k], WIDTH)) for k in notes[:4]]
+        if len(notes) > 4:
+            items.append((1, span(notes[4] + 1, notes[-1] + 1), "- %d more notes" % (len(notes) - 4)))
     return "sheets: %d (each line starts with its row number)" % len(starts), items
 
 
@@ -501,6 +506,52 @@ def name_of(label):
     return words[-1].strip(":\"'") if words else label
 
 
+def attachments(lines, ext):
+    """{line number: [(line number, text)]} of what belongs to a line but is listed elsewhere:
+    the comments on a row of a sheet, the notes and comments of a Word paragraph, the comments on a slide."""
+    out, rows, hidden, notes, part, on_slide = {}, {}, (), {}, "", []
+    if ext not in SHEETS | {".docx", ".docm", ".pptx", ".pptm"}:
+        return out
+    for n, line in enumerate(lines, 1):
+        if line.startswith("# "):
+            part, rows, on_slide = line[2:], {}, []
+            hidden = HIDDEN.get(re.sub(r"^Sheet: | \(hidden\)$", "", part), ()) if ext in SHEETS else ()
+        elif ext in SHEETS:
+            row = re.match(r"(\d+): |- (?:Comment on|Link in) \$?[A-Z]+\$?(\d+)", line)
+            if row and row.group(1):
+                rows[int(row.group(1))] = n
+                if int(row.group(1)) in hidden:
+                    out[n] = [(0, "(this row is hidden in Excel)")]
+            elif row and int(row.group(2)) in rows:
+                out.setdefault(rows[int(row.group(2))], []).append((n, line))
+        elif ext in (".pptx", ".pptm"):
+            on_slide.append(n)
+            if line.startswith("Comment: "):
+                for k in on_slide:
+                    out.setdefault(k, []).append((n, line))
+        elif part in ("Footnotes", "Endnotes", "Comments"):
+            m = re.match(r"- \[(-?\d+)\] ", line)
+            if m:
+                notes[{"F": "note ", "E": "endnote ", "C": "comment "}[part[0]] + m.group(1)] = (n, line)
+    for n, line in enumerate(lines, 1) if notes else []:
+        found = [notes[k] for k in re.findall(r"\[((?:note|endnote|comment) -?\d+)\]", line) if k in notes]
+        if found:
+            out[n] = found
+    return out
+
+
+def print_attached(lines, ext, printed):
+    """After a range or a section: the comments and notes that belong to it but lie outside it."""
+    all_of = attachments(lines, ext)
+    more = sorted({a for n in printed for a in all_of.get(n, ()) if a[0] and a[0] not in printed})
+    if more:
+        print("Comments and notes on these lines:")
+    for n, line in more[:30]:
+        print("%d\t%s" % (n, clip(line, 700)))
+    if len(more) > 30:
+        print("... %d more, from L%d on" % (len(more) - 30, more[30][0]))
+
+
 def show(path, text, ext, name):
     """Print the source of every item whose name matches, with line numbers."""
     summary, items = outline(text, ext, 60)
@@ -525,7 +576,7 @@ def show(path, text, ext, name):
         for _, where, label in hits[:40]:
             print("%s  %s" % (span(where[0], where[-1]), clip(label)))
         return
-    lines, done = text.split("\n"), 0
+    lines, done, printed = text.split("\n"), 0, set()
     for depth, where, label in hits:
         start, end = where[0], where[-1]
         if ext in TEXT or ext in DOCUMENTS:  # a section includes its subsections
@@ -538,7 +589,9 @@ def show(path, text, ext, name):
         print("%s:%d-%d" % (path, start, end))
         for n in range(start, end + 1):
             print("%d\t%s" % (n, lines[n - 1]))
+        printed.update(range(start, end + 1))
         done = end
+    print_attached(lines, ext, printed)
 
 
 def around(line, match, width):
@@ -608,7 +661,7 @@ def find(target, pattern, limit):
     except re.error:
         pattern = re.escape(pattern)
         wanted = re.compile(pattern, re.I)
-    found, unread, texts = [], [], {}
+    found, unread, texts, attached = [], [], {}, {}
     for path in walk(target) if os.path.isdir(target) else [target]:
         ext = os.path.splitext(path)[1].lower()
         try:
@@ -619,6 +672,7 @@ def find(target, pattern, limit):
             if ext in DOCUMENTS:
                 unread.append("%s: %s" % (path, exc))
             continue
+        attached[path] = attachments(lines, ext)
         head, header, fresh, title = "", "", False, ""
         for n, line in enumerate(lines, 1):
             if (ext in DOCUMENTS or ext in TEXT) and re.match(r"#{1,6} ", line):
@@ -646,6 +700,7 @@ def find(target, pattern, limit):
     last, shown, note, done = None, found, "", 0
     if len(found) > limit:
         shown, note = rarest(found, pattern, limit)
+    told = {(f[0], f[3]) for f in shown}  # lines that are printed anyway
     for path, head, header, n, line, m in shown:
         if (path, head) != last:
             if not last or path != last[0]:
@@ -663,6 +718,10 @@ def find(target, pattern, limit):
                 done = k
             continue
         print("  L%d  %s" % (n, around(line, m, width)))
+        for k, extra in attached[path].get(n, ()):
+            if (path, k) not in told or not k:
+                told.add((path, k))
+                print("    %s%s" % ("L%d  " % k if k else "", clip(extra, 300)))
     if len(found) > limit:
         print("... best %d of %d matching lines%s. Narrow the pattern or raise --max for the rest."
               % (len(shown), len(found), " (%s)" % note if note else ""))
@@ -735,9 +794,10 @@ def main():
     ext = os.path.splitext(args.file)[1].lower()
     if args.lines:
         first, _, last = args.lines.partition("-")
-        for n, line in enumerate(text.split("\n")[max(0, int(first) - 1):int(last or first)], max(1, int(first))):
+        lines, start = text.split("\n"), max(1, int(first))
+        for n, line in enumerate(lines[start - 1:int(last or first)], start):
             print("%d\t%s" % (n, line))
-        return
+        return print_attached(lines, ext, set(range(start, int(last or first) + 1)))
     if args.show:
         return show(args.file, text, ext, args.show)
     summary, items = outline(text, ext, limit)

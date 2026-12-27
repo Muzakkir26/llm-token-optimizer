@@ -11,6 +11,7 @@ import os
 import sys
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 from documents import DOCUMENTS, SHEETS, extract  # noqa: E402
 
 CODE_EXTS = {

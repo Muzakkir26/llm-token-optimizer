@@ -22,7 +22,8 @@ import sys
 from decimal import Decimal, InvalidOperation
 
 sys.dont_write_bytecode = True
-from documents import SHEETS, DocumentError, extract  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
+from documents import HIDDEN, SHEETS, DocumentError, extract  # noqa: E402
 from count_tokens import read_text  # noqa: E402
 
 
@@ -59,6 +60,9 @@ def show_number(value, average=False):
     return "%s.%s" % (whole, part.rstrip("0").ljust(2, "0"))
 
 
+COMMENTS = {}  # (sheet name, row number): its comments
+
+
 def sheets(path):
     """Return [(sheet name, [(row number, cells)])]."""
     ext = os.path.splitext(path)[1].lower()
@@ -77,6 +81,8 @@ def sheets(path):
             out.append((re.sub(r" \(hidden\)$", "", line[9:]), []))
         elif m and out:
             out[-1][1].append((int(m.group(1)), next(csv.reader([m.group(2)]))))
+        elif out and re.match(r"- Comment on [A-Z]+\d+: ", line):
+            COMMENTS.setdefault((out[-1][0], int(re.search(r"\d+", line).group())), []).append(line)
     return out
 
 
@@ -177,6 +183,9 @@ def main():
             print("%s holds, for example: %s" % (col, ", ".join(list(dict.fromkeys(
                 get(r, col) for _, r in rows[at + 1:] if get(r, col)))[:6])))
         return
+    unseen = sum(n in HIDDEN.get(name, ()) for n, _ in body)
+    if unseen:
+        print("CAREFUL: %d of these rows are hidden in Excel, and are included here" % unseen)
     if totals:
         print("left out: %d total or subtotal rows" % totals)
     if args.sum:
@@ -228,6 +237,11 @@ def main():
             out.writerow([n] + ([get(row, c) for c in pick] if pick else row))
         if len(body) > most:
             print("... %d more rows (raise --max)" % (len(body) - most))
+    said = [c for n, _ in body for c in COMMENTS.get((name, n), ())]
+    for line in said[:10]:
+        print(line[:400])
+    if len(said) > 10:
+        print("... %d more comments on these rows. Search with skim.py --find \"Comment on\"" % (len(said) - 10))
 
 
 if __name__ == "__main__":

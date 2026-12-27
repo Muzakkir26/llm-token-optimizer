@@ -26,6 +26,7 @@ import tokenize
 from collections import Counter
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 from documents import SHEETS  # noqa: E402
 from count_tokens import DATA_EXTS, count_tokens, method_note, read_text  # noqa: E402
 

@@ -5,7 +5,7 @@
   PDF: needs `pip install pypdf`, or the pdftotext program
 
 Headings, slides, sheets, pages and notebook cells become Markdown headings.
-Pictures, charts and page headers are left out. Run directly, it prints the text.
+Pictures are left out. Charts are given as their numbers. Run directly, it prints the text.
 """
 import argparse
 import datetime
@@ -69,6 +69,25 @@ class Package:
         except ElementTree.ParseError as exc:
             raise DocumentError("damaged file: %s" % exc)
 
+    def web(self, name):
+        """{relationship id: address} of the links in one part that lead outside the file."""
+        folder, base = posixpath.split(name)
+        root = self.xml("%s/_rels/%s.rels" % (folder, base))
+        return {rel.get("Id"): rel.get("Target", "") for rel in (root if root is not None else [])
+                if rel.get("TargetMode") == "External" and rel.get("Type", "").endswith("/hyperlink")}
+
+    def drawn(self, node, links):
+        """The text of a chart or SmartArt that a chart or relIds element points to."""
+        kind = local(node)
+        try:
+            root = self.xml(links.get(attr(node, "id" if kind == "chart" else "dm"), ("", ""))[1])
+        except DocumentError:
+            root = None
+        if root is None:
+            return "[A %s that could not be read]" % ("chart" if kind == "chart" else "diagram")
+        return chart_text(root) if kind == "chart" else "[Diagram: %s]" % " | ".join(
+            t for t in (" ".join(run_text(p).split()) for p in root.iter() if local(p) == "p") if t)
+
     def links(self, name):
         """{relationship id: (kind, part name)} for one part."""
         folder, base = posixpath.split(name)
@@ -87,6 +106,29 @@ def plain(text):
     return re.sub(r"(?m)^(?=\s*(?:#{1,6}\s|`{3}|~{3}|=+\s*$|-{3,}\s*$))", r"\\", text)
 
 
+def chart_text(root):
+    """The title and every series of a chart, as label=value."""
+    def stored(node, *names):
+        """The values that Office keeps next to the reference to a sheet, by position."""
+        part = next((c for c in node if local(c) in names), None)
+        points = [p for p in part.iter() if local(p) == "pt"] if part is not None else []
+        return {int(p.get("idx") or 0): " ".join("".join(v.text or "" for v in p if local(v) == "v").split()) for p in points}
+
+    title = child(root, "chart", "title")
+    title = " ".join(run_text(title).split()) if title is not None else ""
+    series_of = [s for s in root.iter() if local(s) == "ser"]
+    out = ["[Chart%s]" % (": " + title if title else "")]
+    if not any(stored(s, "val", "yVal") for s in series_of):
+        out.append("WARNING, the numbers of this chart could not be read")
+    for series in series_of:
+        labels, values = stored(series, "cat", "xVal"), stored(series, "val", "yVal")
+        name = " ".join(stored(series, "tx").values()) or " ".join(
+            v.text or "" for tx in series if local(tx) == "tx" for v in tx if local(v) == "v")
+        shown = ["%s=%s" % (labels.get(n, n + 1), values[n]) for n in sorted(values)]
+        out.append("%s: %s%s" % (name or "Series", ", ".join(shown[:200]), ", and %d more" % (len(shown) - 200) if len(shown) > 200 else ""))
+    return "\n".join(out)
+
+
 def cell_text(text):
     return " ".join(text.split()).replace("|", "\\|")
 
@@ -100,6 +142,8 @@ def run_text(node):
         return ""
     if name == "t":
         return node.text or ""
+    if name in ("chart", "relIds"):
+        return node.get("told", "")
     if name in ("br", "cr"):
         return "\n"
     if name == "tab":
@@ -108,7 +152,114 @@ def run_text(node):
         return "-"
     if name in ("footnoteReference", "endnoteReference"):
         return "[%s %s]" % ("note" if name[0] == "f" else "endnote", attr(node, "id"))
-    return "".join(run_text(c) for c in node) + ("\n" if name == "p" else "")
+    if name == "commentReference":
+        return "[comment %s]" % attr(node, "id")
+    text = "".join(run_text(c) for c in node)
+    if name == "hyperlink" and node.get("told") and node.get("told") not in text:
+        text += " <%s>" % node.get("told")
+    return node.get("told", "") + text + "\n" if name == "p" else text
+
+
+ROMAN = ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"))
+
+
+def counted(n, kind):
+    """A list number the way Word writes it."""
+    if kind in ("lowerLetter", "upperLetter") and 0 < n <= 780:
+        text = chr(97 + (n - 1) % 26) * ((n - 1) // 26 + 1)
+    elif kind in ("lowerRoman", "upperRoman") and 0 < n < 4000:
+        text, rest = "", n
+        for value, letters in ROMAN:
+            text += letters * (rest // value)
+            rest %= value
+    else:
+        return "%02d" % n if kind == "decimalZero" else "" if kind == "none" else str(n)
+    return text.upper() if kind.startswith("upper") else text
+
+
+def number_paragraphs(pack, root, styles):
+    """Word stores 2.1 or (b) as a rule, not as text. Work the numbers out and note them on the paragraphs."""
+    numbering = pack.xml("word/numbering.xml")
+    value = lambda node, *path: attr(child(node, *path), "val") if child(node, *path) is not None else None  # noqa: E731
+    kinds, lists, by_style = {}, {}, {}
+
+    def whole(text, other=0):
+        return int(text) if re.fullmatch(r"-?\d{1,9}", text or "") else other
+
+    def levels_of(node):
+        return {whole(attr(lvl, "ilvl")): dict(start=whole(value(lvl, "start")), kind=value(lvl, "numFmt") or "decimal", text=value(lvl, "lvlText") or "",
+                                               style=value(lvl, "pStyle"), keep=value(lvl, "lvlRestart") == "0", plain=child(lvl, "isLgl") is not None)
+                for lvl in node if local(lvl) == "lvl"}
+
+    for style in styles if styles is not None else []:
+        if local(style) == "style":
+            props = child(style, "pPr", "numPr")
+            by_style[attr(style, "styleId")] = (value(props, "numId") if props is not None else None,
+                                                value(props, "ilvl") if props is not None else None, value(style, "basedOn"))
+    for node in numbering if numbering is not None else []:
+        if local(node) == "abstractNum":
+            kinds[attr(node, "abstractNumId")] = (levels_of(node), value(node, "numStyleLink"))
+        elif local(node) == "num":
+            changed = {whole(attr(o, "ilvl")): (value(o, "startOverride"), levels_of(o)) for o in node if local(o) == "lvlOverride"}
+            lists[attr(node, "numId")] = (value(node, "abstractNumId"), changed)
+    counts, begun = {}, set()
+
+    def from_style(name):
+        level = None
+        for _ in range(20):
+            if name not in by_style:
+                break
+            number, own, base = by_style[name]
+            level = level if level is not None else own
+            if number is not None:
+                return number, level
+            name = base
+        return None, level
+
+    hidden = {id(p) for f in root.iter() if local(f) == "Fallback" for p in f.iter()}
+    for p in root.iter():
+        props = child(p, "pPr") if local(p) == "p" and id(p) not in hidden else None
+        if props is None or child(props, "rPr", "del") is not None:
+            continue
+        style, own = value(props, "pStyle"), child(props, "numPr")
+        number, level = from_style(style)
+        if own is not None:
+            number, level = value(own, "numId") or number, value(own, "ilvl") or level
+        if number in (None, "0"):
+            continue
+        kind, changed = lists.get(number, (None, {}))
+        levels, link = kinds.get(kind, ({}, None))
+        if not levels and link:  # defined by a list style
+            kind = lists.get(from_style(link)[0], (None,))[0]
+            levels = kinds.get(kind, ({}, None))[0]
+        if level is None:
+            level = next((n for n, rule in levels.items() if rule["style"] and rule["style"] == style), 0)
+        level = whole(level)
+        levels = dict(levels, **{n: own_levels[n] for n, (_, own_levels) in changed.items() if n in own_levels}) if changed else levels
+        if level not in levels:
+            p.set("told", "- ")
+            continue
+        now = counts.setdefault(kind, {})
+        start = changed.get(level, (None,))[0]
+        if start is not None and (number, level) not in begun:  # the list starts again, once
+            begun.add((number, level))
+            now[level] = whole(start) - 1
+        now[level] = now.get(level, levels[level]["start"] - 1) + 1
+        for n in [n for n in now if n > level and not levels.get(n, {}).get("keep")]:
+            del now[n]
+        rule = levels[level]
+        if rule["kind"] == "bullet":
+            p.set("told", "- ")
+            continue
+
+        def part(m):
+            n = int(m.group(1)) - 1
+            if n not in levels:
+                return ""
+            return counted(now.get(n, levels[n]["start"]), "decimal" if rule["plain"] else levels[n]["kind"])
+        text = re.sub(r"%([1-9])", part, rule["text"]).strip()
+        if text:
+            p.set("told", text + " ")
 
 
 def read_docx(path):
@@ -130,7 +281,20 @@ def read_docx(path):
             levels[attr(style, "styleId")] = 1
         elif outline is not None and (attr(outline, "val") or "9") < "6":
             levels[attr(style, "styleId")] = int(attr(outline, "val")) + 1
-    out = []
+    out, lost = [], []
+    try:
+        number_paragraphs(pack, root, styles)
+    except DocumentError:
+        lost.append("the numbers of numbered paragraphs")
+    try:
+        links, web = pack.links(main), pack.web(main)
+    except DocumentError:  # running_text says so
+        links, web = {}, {}
+    for node in root.iter():
+        if local(node) in ("chart", "relIds"):
+            node.set("told", pack.drawn(node, links))
+        elif local(node) == "hyperlink" and attr(node, "id") in web:
+            node.set("told", web[attr(node, "id")])
 
     def blocks(parent):
         for node in parent:
@@ -146,9 +310,9 @@ def read_docx(path):
                 if level is None and own is not None and (attr(own, "val") or "9") < "6":
                     level = int(attr(own, "val")) + 1
                 if level:
-                    out.append("%s %s\n" % ("#" * min(level, 6), " ".join(text.split())))
-                elif props is not None and child(props, "numPr") is not None:
-                    out.append("- " + plain(text))
+                    out.append("%s %s\n" % ("#" * min(level, 6), " ".join(re.sub(r"^- ", "", text).split())))
+                elif node.get("told"):
+                    out.append(plain(text))
                 else:
                     out.append(plain(text) + "\n")
             elif name == "tbl":
@@ -160,7 +324,11 @@ def read_docx(path):
 
     blocks(child(root, "body"))
     for part, title in (("footnotes", "Footnotes"), ("endnotes", "Endnotes"), ("comments", "Comments")):
-        extra = pack.xml("word/%s.xml" % part)
+        try:
+            extra = pack.xml("word/%s.xml" % part)
+        except DocumentError:
+            lost.append("the %s" % part)
+            continue
         rows = []
         for note in extra if extra is not None else []:
             if attr(note, "type") in ("separator", "continuationSeparator", "continuationNotice"):
@@ -171,6 +339,7 @@ def read_docx(path):
                 rows.append("- [%s] %s%s" % (attr(note, "id"), who + ": " if who else "", text))
         if rows:
             out += ["# %s\n" % title] + rows
+    out += ["\nWARNING, could not be read: %s. The file is damaged there" % what for what in lost]
     rows = running_text(pack, main, root)
     if rows:
         out += ["# Headers and footers\n"] + rows
@@ -238,7 +407,7 @@ def running_text(pack, main, root):
 
 # ---------- PowerPoint ----------
 
-def slide_lines(root):
+def slide_lines(root, footers=None):
     title, lines = "", []
 
     def visit(node):
@@ -250,10 +419,15 @@ def slide_lines(root):
             elif name == "graphicFrame":
                 for row in (n for n in shape.iter() if local(n) == "tr"):
                     lines.append("| %s |" % " | ".join(cell_text(run_text(c)) for c in row if local(c) == "tc"))
+                lines.extend(n.get("told") for n in shape.iter() if local(n) in ("chart", "relIds") and n.get("told"))
             elif name == "sp":
                 mark = next((n for n in shape.iter() if local(n) == "ph"), None)
                 kind = (mark.get("type") or "body") if mark is not None else ""
                 body = child(shape, "txBody")
+                if body is not None and kind in ("dt", "ftr", "hdr") and footers is not None:
+                    text = " ".join(run_text(body).split())
+                    if text:
+                        footers.append(text)
                 if body is None or kind in ("sldNum", "dt", "ftr", "hdr"):
                     continue
                 text = [t for t in run_text(body).split("\n") if t.strip()]
@@ -273,42 +447,136 @@ def read_pptx(path):
     root = pack.xml(main)
     if root is None:
         raise DocumentError("no presentation inside")
-    links, out = pack.links(main), []
+    links, out, footers = pack.links(main), [], {}
     slides = child(root, "sldIdLst")
     for number, item in enumerate(slides if slides is not None else [], 1):
         rel = next((v for k, v in item.attrib.items() if k.endswith("}id")), None)
         name = links.get(rel, ("", ""))[1]
-        slide = pack.xml(name)
+        try:
+            slide, own = pack.xml(name), pack.links(name)
+        except DocumentError:
+            slide = None
         if slide is None:
+            out.append("# Slide %d\n\nWARNING, this slide could not be read. The file is damaged there\n" % number)
             continue
-        title, lines = slide_lines(slide)
+        for node in slide.iter():
+            if local(node) in ("chart", "relIds"):
+                node.set("told", pack.drawn(node, own))
+        below = []
+        title, lines = slide_lines(slide, below)
+        for text in dict.fromkeys(below):
+            footers.setdefault(text, []).append(number)
+        if not lines and any(local(n) == "pic" for n in slide.iter()):
+            lines = ["(only pictures on this slide)" if not title else "(the rest of this slide is a picture)"]
         hidden = " (hidden)" if slide.get("show") == "0" else ""
         out += ["# Slide %d%s%s\n" % (number, ": " + title if title else "", hidden)] + lines
-        for kind, target in pack.links(name).values():
-            notes = pack.xml(target) if kind == "notesSlide" else None
+        for kind, target in own.values():
+            if kind not in ("comments", "notesSlide"):
+                continue
+            try:
+                part = pack.xml(target)
+            except DocumentError:
+                out.append("WARNING, the %s of this slide could not be read. The file is damaged there" % ("notes" if kind == "notesSlide" else "comments"))
+                continue
+            if kind == "comments":
+                for note in part.iter() if part is not None else []:
+                    text = " ".join((note.text or "").split()) if local(note) == "text" else \
+                        " ".join(run_text(note).split()) if local(note) == "txBody" else ""
+                    if text:
+                        out.append("Comment: " + text)
+            notes = part if kind == "notesSlide" else None
             if notes is not None:
                 text = slide_lines(notes)[1]
                 if text:
                     out += ["", "Notes: " + "\n".join(text)]
         out.append("")
+    if footers:
+        out += ["# Footers\n"] + ["- [slide %s] %s" % (ranges(on), text) for text, on in footers.items()]
     return "\n".join(out)
 
 
 # ---------- Excel ----------
 
-def date_styles(pack):
-    """Positions of the cell styles that show a number as a date or time."""
-    root, custom, found = pack.xml("xl/styles.xml"), {}, set()
+def ranges(numbers):
+    """1, 2, 3, 7 as 1-3, 7"""
+    out = []
+    for n in sorted(numbers):
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join("%d" % a if a == b else "%d-%d" % (a, b) for a, b in out)
+
+
+def letters(n):
+    text = ""
+    while n > 0:
+        n, rest = divmod(n - 1, 26)
+        text = chr(65 + rest) + text
+    return text
+
+
+HIDDEN = {}  # sheet name: the numbers of its hidden rows, for table.py
+
+
+def sheet_notes(pack, name, page, rows, shares):
+    """What belongs to a sheet but is not in its cells: hidden rows, comments, links and print headers.
+    rows are the hidden ones, shares is {column number: a value} for the columns with percentages."""
+    out = []
+    if shares:
+        first = next(iter(shares.values()))
+        out.append("- Percentages in Excel, given here as fractions (%s is %s%%): column %s" % (
+            first, "%.10g" % (float(first) * 100), ", ".join(letters(c) for c in sorted(shares)[:30])))
+    if rows:
+        shown = ranges(rows).split(", ")
+        out.append("- Hidden rows, listed above like the others: %s%s" % (", ".join(shown[:30]), " and more, %d in all" % len(rows) if len(shown) > 30 else ""))
+    widths = child(page, "cols")
+    cols = [n for c in (widths if widths is not None else []) if c.get("hidden") in ("1", "true")
+            for n in range(int(c.get("min") or 1), min(int(c.get("max") or 1), 16384) + 1)]
+    cols = [c for c in cols if c <= 702]  # hiding everything to the right is only layout
+    if cols:
+        out.append("- Hidden columns, listed above like the others: %s" % re.sub(r"\d+", lambda m: letters(int(m.group())), ranges(cols)))
+    try:
+        links, web = pack.links(name), pack.web(name)
+        newer = any(kind == "threadedComment" for kind, _ in links.values())
+        for kind, target in links.values():
+            talk = pack.xml(target) if kind == ("threadedComment" if newer else "comments") else None
+            for note in talk.iter() if talk is not None else []:
+                if local(note) in ("comment", "threadedComment") and note.get("ref"):
+                    text = " ".join("".join(c.text or "" for c in note.iter() if local(c) in ("t", "text")).split())
+                    if text:
+                        out.append("- Comment on %s: %s" % (note.get("ref"), text))
+        cells = child(page, "hyperlinks")
+        for link in cells if cells is not None else []:
+            if web.get(attr(link, "id")):
+                out.append("- Link in %s: %s" % (link.get("ref"), web[attr(link, "id")]))
+    except DocumentError:
+        out.append("- WARNING, the comments or links of this sheet could not be read. The file is damaged there")
+    seen = child(page, "headerFooter")
+    for part in seen if seen is not None else []:
+        text = re.sub(r'&(?:"[^"]*"|\d+|K(?:[0-9A-Fa-f]{6}|\d\d[+-]\d{3})|[LCR](?=&?[LCR]|$)|[BIUESXYPNDTFAZGHO])', "", (part.text or "").replace("&&", "\0"))
+        text = " | ".join(t.strip() for t in re.split(r"&[LCR]", text) if t.strip()).replace("\0", "&")
+        if text:
+            out.append("- Print %s: %s" % ("footer" if "Footer" in local(part) else "header", " ".join(text.split())))
+    return list(dict.fromkeys(out))
+
+def number_styles(pack):
+    """Positions of the cell styles that show a number as a date or time, and of those that show a percentage."""
+    root, custom, found, percent, percents = pack.xml("xl/styles.xml"), {}, set(), {"9", "10"}, set()
     if root is None:
-        return found
+        return found, percents
     for fmt in child(root, "numFmts") if child(root, "numFmts") is not None else []:
         code = re.sub(r'"[^"]*"|\\.|\[(?!h|m|s)[^\]]*\]', "", fmt.get("formatCode", ""), flags=re.I)
         custom[fmt.get("numFmtId")] = bool(re.search(r"[ymdhs]", code, re.I)) and "general" not in code.lower()
+        if "%" in code:
+            percent.add(fmt.get("numFmtId"))
     for n, xf in enumerate(child(root, "cellXfs") if child(root, "cellXfs") is not None else []):
         fmt = xf.get("numFmtId", "0")
         if custom.get(fmt, int(fmt) in range(14, 23) or int(fmt) in (45, 46, 47)):
             found.add(str(n))
-    return found
+        elif fmt in percent:
+            percents.add(str(n))
+    return found, percents
 
 
 def as_date(value, base):
@@ -349,17 +617,24 @@ def read_xlsx(path):
     props = child(root, "workbookPr")
     base = datetime.datetime(1904, 1, 1) if props is not None and props.get("date1904") in ("1", "true") \
         else datetime.datetime(1899, 12, 30)
-    dates, out = date_styles(pack), []
+    (dates, percents), out = number_styles(pack), []
     for sheet in child(root, "sheets"):
         rel = next((v for k, v in sheet.attrib.items() if k.endswith("}id")), None)
         kind, name = links.get(rel, ("", ""))
-        page = pack.xml(name) if kind == "worksheet" else None
-        if page is None:
-            continue
         out.append("# Sheet: %s%s" % (sheet.get("name"), " (hidden)" if (sheet.get("state") or "").lower().endswith("hidden") else ""))
-        last = 0
+        try:
+            page = pack.xml(name) if kind != "chartsheet" else None
+        except DocumentError:
+            page = None
+        if kind != "worksheet" or page is None:
+            out.append("- %s\n" % ("Only a chart, no cells" if kind == "chartsheet" else "A dialog or macro sheet, not read" if page is not None else
+                                   "WARNING, this sheet could not be read. The file is damaged there"))
+            continue
+        last, unseen, shares = 0, set(), {}
         for row in child(page, "sheetData") if child(page, "sheetData") is not None else []:
             last = int(row.get("r") or last + 1)
+            if row.get("hidden") in ("1", "true"):
+                unseen.add(last)
             cells, at, width = [], -1, 0
             for cell in row:
                 at = column(cell.get("r")) if cell.get("r") else at + 1
@@ -373,8 +648,11 @@ def read_xlsx(path):
                     value = "TRUE" if value == "1" else "FALSE"
                 elif kind == "n" and value and cell.get("s") in dates:
                     value = as_date(value, base)
-                elif kind == "n" and len(value) > 15:
-                    value = "%.15g" % float(value)  # 721.1900000000001 is stored for 721.19
+                elif kind == "n" and value:
+                    if len(value) > 15:
+                        value = "%.15g" % float(value)  # 721.1900000000001 is stored for 721.19
+                    if cell.get("s") in percents:
+                        shares.setdefault(at + 1, value)
                 if not value and child(cell, "f") is not None:
                     value = "=" + (child(cell, "f").text or "")  # never calculated
                 if value and at - width > 20:  # a long gap: name the cell instead of writing commas
@@ -386,6 +664,8 @@ def read_xlsx(path):
             if cells:
                 out.append("%d: %s" % (last, ",".join(
                     '"%s"' % c.replace('"', '""').replace("\n", " ") if re.search(r'[",\n]', c) else c for c in cells)))
+        HIDDEN[sheet.get("name")] = unseen
+        out += sheet_notes(pack, name, page, unseen, shares)
         out.append("")
     return "\n".join(out)
 
@@ -435,6 +715,30 @@ def read_ipynb(path):
 
 # ---------- PDF ----------
 
+def filled_in(page):
+    """What somebody typed into the form fields of a PDF page, and the notes stuck on it. They are not part of its text."""
+    out = []
+    try:
+        for item in page.get("/Annots") or []:
+            item = item.get_object()
+            kind, up = item.get("/Subtype"), item.get("/Parent")
+            up = up.get_object() if up is not None else {}
+            if kind == "/Widget":
+                value = item.get("/V", up.get("/V"))
+                value = value.get_object() if hasattr(value, "get_object") else value
+                value = ", ".join(map(str, value)) if isinstance(value, list) else str(value if value is not None else "")
+                if item.get("/FT", up.get("/FT")) == "/Btn":
+                    value = "not ticked" if value in ("/Off", "") else value.lstrip("/")
+                name = ".".join(str(part.get("/T")) for part in (up, item) if part.get("/T"))
+                if value.strip() and name and item.get("/FT", up.get("/FT")) != "/Sig":
+                    out.append("[Form field] %s: %s" % (name, " ".join(value.split())))
+            elif kind in ("/Text", "/FreeText", "/Highlight") and str(item.get("/Contents") or "").strip():
+                out.append("[Note on this page] %s" % " ".join(str(item.get("/Contents")).split()))
+    except Exception:  # pypdf raises many kinds
+        out.append("WARNING, the form fields or notes of this page could not all be read")
+    return list(dict.fromkeys(out))
+
+
 def pdf_pages(path):
     """Return ([page text], {page number: bookmark title})."""
     try:
@@ -448,7 +752,7 @@ def pdf_pages(path):
             reader = pypdf.PdfReader(path)
             if reader.is_encrypted and not reader.decrypt(""):
                 raise DocumentError("the PDF needs a password")
-            pages = [page.extract_text() or "" for page in reader.pages]
+            pages = ["\n".join([page.extract_text() or ""] + filled_in(page)) for page in reader.pages]
         except DocumentError:
             raise
         except Exception as exc:

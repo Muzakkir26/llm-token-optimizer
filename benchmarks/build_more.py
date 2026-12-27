@@ -235,6 +235,60 @@ def deep_tasks():
     write("T/deep.json", json.dumps({"wrong": wrong, "untested": untested}))
 
 
+def detail_tasks():
+    """Facts that are easy to lose: automatic clause numbers, cell comments, hidden rows and chart values."""
+    from docx.oxml import parse_xml
+    from openpyxl.comments import Comment
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+    random.seed(31)
+    folder("T/details/")
+    space = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    paper = docx.Document()
+    rules = paper.part.numbering_part.element
+    rules.insert(0, parse_xml('<w:abstractNum %s w:abstractNumId="90"><w:multiLevelType w:val="multilevel"/>%s</w:abstractNum>' % (space, "".join(
+        '<w:lvl w:ilvl="%d"><w:start w:val="1"/><w:numFmt w:val="%s"/><w:lvlText w:val="%s"/></w:lvl>' % level
+        for level in ((0, "decimal", "%1."), (1, "decimal", "%1.%2"), (2, "lowerLetter", "(%3)"))))))
+    rules.append(parse_xml('<w:num %s w:numId="90"><w:abstractNumId w:val="90"/></w:num>' % space))
+
+    def clause(level, text):
+        paper.add_paragraph(text)._p.get_or_add_pPr().append(
+            parse_xml('<w:numPr %s><w:ilvl w:val="%d"/><w:numId w:val="90"/></w:numPr>' % (space, level)))
+    topics = ["Definitions", "Services", "Fees", "Staff", "Data", "Audit", "Insurance", "Liability", "Term", "Transfer", "Notices", "Disputes"]
+    verbs = ["shall keep records of", "may review", "shall report on", "shall pay for", "may suspend", "shall approve"]
+    for number, topic in enumerate(topics, 1):
+        clause(0, topic)
+        for sub in range(1, random.randint(6, 9)):
+            clause(1, "The %s %s %s within %d days of a written request, unless both parties agree otherwise in writing." % (
+                random.choice(["Supplier", "Customer"]), random.choice(verbs), topic.lower(), random.randint(5, 90)))
+            if (number, sub) == (8, 4):
+                clause(1, "The Supplier's total liability in any contract year is limited to EUR 1,850,000, except for:")
+                for text in ("death or personal injury;", "fraud;", "breach of the confidentiality duties, which is limited to EUR 6,400,000."):
+                    clause(2, text)
+    paper.save("T/details/contract.docx")
+    book = openpyxl.Workbook()
+    page = book.active
+    page.title = "Prices"
+    page.append(["Article", "Name", "Price", "Stock"])
+    for n in range(2, 240):
+        page.append(["A-%d" % (1000 + n), random.choice(["Desk", "Chair", "Lamp", "Shelf", "Cabinet"]) + " %d" % n, random.randint(20, 900), random.randint(0, 80)])
+    page["C118"].comment = Comment("Only until 30 June, then 412", "Ana")
+    page["C61"].comment = Comment("Checked", "Ana")
+    for n in (40, 41, 42, 77):
+        page.row_dimensions[n].hidden = True
+    book.save("T/details/prices.xlsx")
+    deck = pptx.Presentation()
+    for n, (title, name, values) in enumerate((("Visitors", "Visitors", (812, 790, 905, 1033)), ("Returns by quarter", "Returns", (41, 37, 58, 29)))):
+        slide = deck.slides.add_slide(deck.slide_layouts[5])
+        slide.shapes.title.text = title
+        data = CategoryChartData()
+        data.categories = ["Q1", "Q2", "Q3", "Q4"]
+        data.add_series(name, values)
+        slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(2), Inches(6), Inches(4), data)
+    deck.save("T/details/review.pptx")
+
+
 if __name__ == "__main__":
     folder(DOCS)
     converted_and_made_up()
@@ -245,4 +299,5 @@ if __name__ == "__main__":
     new_tasks()
     app_tasks()
     deep_tasks()
+    detail_tasks()
     print("ready")
