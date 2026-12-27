@@ -22,7 +22,7 @@ import warnings
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
-from documents import DOCUMENTS, HIDDEN, SHEETS, DocumentError  # noqa: E402
+from documents import DOCUMENTS, HIDDEN, MERGED, OLD, SHEETS, DocumentError  # noqa: E402
 from count_tokens import read_text, walk  # noqa: E402
 
 WIDTH = 160
@@ -30,8 +30,15 @@ JS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte"}
 C_LIKE = {".java", ".cs", ".kt", ".kts", ".swift", ".scala", ".dart", ".php",
           ".c", ".h", ".cc", ".cpp", ".hpp"}
 CODE = JS | C_LIKE | {".py", ".pyi", ".go", ".rs", ".rb", ".sh", ".bash", ".zsh"}
+CODE |= {".sql", ".css", ".scss", ".less", ".proto", ".graphql", ".gql", ".tf", ".hcl", ".lua", ".ex", ".exs", ".r", ".ps1", ".psm1", ".mk", ".dockerfile"}
+NAMED = {"makefile": ".mk", "gnumakefile": ".mk", "dockerfile": ".dockerfile", "containerfile": ".dockerfile"}  # files without an extension
 CONFIG = {".yaml", ".yml", ".toml", ".ini", ".cfg"}
 TEXT = {".md", ".markdown", ".mdx", ".txt", ".rst", ""}
+
+
+def ext_of(path):
+    """The extension that tells how to read a file. A Makefile and a Dockerfile have none of their own."""
+    return NAMED.get(os.path.basename(path).lower()) or os.path.splitext(path)[1].lower()
 
 
 def clip(text, width=WIDTH):
@@ -92,6 +99,9 @@ PATTERNS = {
         MODS + r"function\s*\*?\s*[\w$]*\s*[<(]",
         r"(?:export\s+)?(?:const|let|var)\s+[\w$]+[^=]*=\s*(?:async\s*)?(?:function\b|(?:<[^>]*>\s*)?\([^)]*\)?[^=]*(?:=>|$)|[\w$]+\s*=>)",
         r"[\w$]+(?:\.[\w$]+)+\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)",
+        # Methods and getters on one line, then arrow functions kept in a class or object.
+        MODS + r"\*?" + NOT_CALLS + r"[\w$#]+\s*(?:<[^>]*>)?\([^;{}]*\)(?:\s*:\s*[^={]+)?\s*\{.*\}\s*,?$",
+        MODS + r"[\w$#]+\s*(?::[^=]+)?=\s*(?:async\s*)?\([^)]*\)[^=;]*=>\s*\{",
         # Methods. Named so that plain calls can be told apart below.
         r"(?P<method>)" + MODS + r"\*?" + NOT_CALLS + r"[\w$#]+\s*(?:<[^>]*>)?\([^;]*(?:\{|[,(])\s*$",
     ],
@@ -106,7 +116,21 @@ PATTERNS = {
         MODS + NOT_CALLS + r"[\w:<>\[\],.?*&~]+(?:\s*[*&]+\s*|\s+)(?:[\w:<>\[\],.?*&]+\s+)*[*&]*[\w:~]+\s*\([^;=]*$",
         r"(?:public|private|protected|internal)\s+\w+\s*\([^;]*$",
     ],
+    ".sql": [r"(?i:create|alter)\s+(?i:(?:or\s+replace|temp|temporary|unique|materialized|external|global|local|recursive)\s+)*"
+             r"(?i:table|view|function|procedure|trigger|index|type|schema|sequence|database|policy|role)\b.*"],
+    ".css": [r"@(?:media|supports|keyframes|layer|container|mixin|function|include|font-face|page)\b[^;]*\{", r"[^\s@/*}{;][^;{}]*\{", r"[^\s@/*}{;][^;{}]*,\s*$"],
+    ".proto": [r"(?:message|service|enum|extend|oneof)\s+\w+", r"rpc\s+\w+"],
+    ".graphql": [r"(?:extend\s+)?(?:type|interface|input|enum|union|scalar|directive|schema|query|mutation|subscription|fragment)\b[^{]*"],
+    ".tf": [r"(?:resource|data|variable|output|module|provider|locals|terraform|moved|import|check)\b[^{=]*\{"],
+    ".lua": [r"(?:local\s+)?function\s+[\w.:]+", r"(?:local\s+)?[\w.]+\s*=\s*function\b"],
+    ".ex": [r"(?:defmodule|defprotocol|defimpl|defp?|defmacrop?|defstruct|describe|test)\s+\S"],
+    ".r": [r"[\w.]+\s*(?:<-|=)\s*function\b"],
+    ".ps1": [r"(?i:function|filter|class|enum)\s+[\w:-]+"],
+    ".mk": [r"[^\s#:=.][^:=#]*::?(?!=)", r"(?:define|include)\s"],
+    ".dockerfile": [r"(?i:from|entrypoint|cmd|expose|arg|workdir|copy|run)\s"],
 }
+SAME = {".psm1": ".ps1", ".scss": ".css", ".less": ".css", ".gql": ".graphql", ".hcl": ".tf", ".exs": ".ex"}
+DASHES, HASHES = (".sql", ".lua"), (".tf", ".ex", ".r", ".ps1", ".psm1", ".mk", ".dockerfile", ".graphql")  # how comments start
 IMPORTS = {
     "js": r"\s*(?:import\b(?!\s*\()|(?:const|let|var)\s.*\brequire\()",
     "rust": r"\s*(?:pub\s+)?use\s", "ruby": r"\s*require", "shell": r"\s*(?:source|\.)\s",
@@ -118,13 +142,13 @@ def family(ext):
     if ext in JS:
         return "js"
     return {".go": "go", ".rs": "rust", ".rb": "ruby", ".sh": "shell",
-            ".bash": "shell", ".zsh": "shell"}.get(ext, "c")
+            ".bash": "shell", ".zsh": "shell"}.get(ext) or (SAME.get(ext, ext) if SAME.get(ext, ext) in PATTERNS else "c")
 
 
 def closing_line(lines, start, body, fam):
     """Line number of the '}' or 'end' that lines up with lines[start]."""
     indent = re.match(r"\s*", lines[start]).group()
-    close = re.compile(re.escape(indent) + (r"end\b" if fam == "ruby" else r"\}"))
+    close = re.compile(re.escape(indent) + (r"end\b" if fam in ("ruby", ".lua", ".ex") else r"\)" if fam == ".sql" else r"\}"))
     for n in range(body + 1, len(lines)):
         if close.match(lines[n]):
             return n + 1
@@ -186,14 +210,16 @@ def outline_regex(text, ext):
         blocks = re.findall(r"(?ms)^import\s*\((.*?)^\)", text)
         imports = single + sum(b.count('"') // 2 for b in blocks)
     else:
-        imports = sum(bool(re.match(IMPORTS[fam], ln)) for ln in lines)
-    markers = {} if fam in ("go", "ruby", "shell") else find_markers(text, ext)
-    found = []
+        imports = sum(bool(re.match(IMPORTS.get(fam, r"(?!)"), ln)) for ln in lines)
+    markers = {} if fam in ("go", "ruby", "shell") or fam[0] == "." else find_markers(text, ext)
+    found, used = [], -1
     for i, line in enumerate(lines):
+        if i <= used:
+            continue  # part of a list of selectors
         first, column = markers.get(i, (i, 0))
         if line[:column].strip():  # @Test fun a() on one line
             line = re.match(r"\s*", line).group() + line[column:]
-        if line.lstrip().startswith(("//", "*", "#", "@")) or re.match(IMPORTS.get(fam, r"(?!)"), line):
+        if line.lstrip().startswith(("--",) if fam in DASHES else ("#",) if fam in HASHES else ("//", "/*") if fam[0] == "." else ("//", "*", "#", "@")) or re.match(IMPORTS.get(fam, r"(?!)"), line):
             continue
         if ext in (".h", ".hpp", ".java", ".cs"):  # these hold declarations, so allow a trailing ';'
             line = re.sub(r";\s*$", "", line)
@@ -204,12 +230,32 @@ def outline_regex(text, ext):
         while sig.count("(") > sig.count(")") and j + 1 < len(lines) and j - i < 12:
             j += 1
             sig += " " + lines[j].strip()
+        if fam == ".css":
+            while sig.endswith(",") and j + 1 < len(lines) and j - i < 200:
+                j += 1
+                sig += " " + lines[j].strip()
+            if "{" not in sig:
+                continue  # a value that spans lines
+            used = j
         if fam == "js" and m.group("method") is not None and (
                 not sig.endswith("{") or re.search(r"(?:=>|\bfunction\b[^()]*\([^()]*\))\s*\{$", sig)):
             continue  # a call that spans lines or takes a callback, not a method
         sig = re.sub(r"\s*(?:\{|=>\s*\{?)\s*$", "", sig)
         opens = lines[j].rstrip().endswith("{") or (j + 1 < len(lines) and lines[j + 1].strip() == "{")
-        end = closing_line(lines, i, j, fam) if opens or fam == "ruby" else j + 1
+        if fam in (".mk", ".dockerfile"):  # up to the next line that starts at the margin
+            end = next((k for k in range(j + 1, len(lines)) if re.match(r"[^\s#]", lines[k]) and not lines[k - 1].endswith("\\")), len(lines))
+            while end > j + 1 and not lines[end - 1].strip():
+                end -= 1
+        elif fam == ".sql":  # up to the semicolon, or the closing $$ of a function
+            text_to = r"\$\w*\$.*\$\w*\$|;\s*(?:--.*)?$"
+            body = next((k for k in range(i, min(len(lines), i + 60)) if re.search(r"\$\w*\$", lines[k]) or lines[k].rstrip().endswith(";")), None) \
+                if re.search(r"(?i)\b(?:function|procedure)\b", sig) else None
+            body = body if body is not None and re.search(r"\$\w*\$", lines[body]) else None
+            end = next((k for k in range(i, len(lines)) if (re.search(r"\$\w*\$", lines[k]) and (k > body or re.search(text_to, lines[k]))
+                                                          if body is not None else lines[k].rstrip().endswith(";"))), i) + 1
+        else:
+            block = fam == "ruby" or fam == ".lua" and not re.search(r"\bend\s*[;)]?\s*$", lines[j]) or fam == ".ex" and re.search(r"\bdo\s*$", lines[j])
+            end = closing_line(lines, i, j, fam) if opens or block else j + 1
         found.append((len(m.group(1).expandtabs(4)), first + 1, sig, end))
     items, stack = [], []
     for indent, line_no, sig, end in found:
@@ -232,6 +278,8 @@ def outline_code(text, ext):
                      for m in re.finditer(r"(?m)^([ \t]*)((?:async\s+def|def|class)\s+[^\n]*?):?[ \t]*$", text)]
     else:
         imports, items = outline_regex(text, ext)
+    if family(ext)[0] == "." and ext not in (".py", ".pyi"):
+        return "definitions: %d" % len(items), items
     classes = sum(bool(re.match(MODS + TYPES + r"\b|type\s", t)) for _, _, t in items)
     return "imports: %d, types: %d, functions/methods: %d%s" % (
         imports, classes, len(items) - classes, note), items
@@ -289,6 +337,26 @@ def outline_text(text):
 
 
 # ---------- data ----------
+
+def outline_html(text):
+    """Headings, scripts, forms and parts with an id, by line."""
+    items, unclosed = [], set()
+    for m in re.finditer(r"(?is)<(h[1-6])\b[^>]*>(.*?)</\1\s*>|<(script|style|form|table|main|nav|section|article|template)\b([^>]*)>|<title[^>]*>(.*?)</title>",
+                         re.sub(r"(?s)<!--.*?-->", lambda c: "\n" * c.group().count("\n"), text)):
+        at = text.count("\n", 0, m.start()) + 1
+        if m.group(1):
+            items.append((int(m.group(1)[1]) - 1, span(at), "#" * int(m.group(1)[1]) + " " + clip(re.sub(r"<[^>]+>", "", m.group(2)), 120)))
+        elif m.group(3):
+            tag = m.group(3).lower()
+            close = re.compile(r"(?i)</%s\s*>" % tag).search(text, m.end()) if tag not in unclosed else None
+            if not close:
+                unclosed.add(tag)
+            end = text.count("\n", 0, close.end()) + 1 if close and tag in ("script", "style", "form", "table") else None
+            items.append((0, span(at, end), "<%s%s>" % (m.group(3), clip(m.group(4), 90) and " " + clip(m.group(4), 90))))
+        else:
+            items.append((0, span(at), "title: " + clip(m.group(5), 120)))
+    return "HTML parts: %d" % len(items), items
+
 
 def outline_csv(text, ext):
     csv.field_size_limit(min(sys.maxsize, 2 ** 31 - 1))
@@ -455,6 +523,10 @@ def describe_pages(text, items):
 def outline(text, ext, limit):
     """Return (summary, items) for any text file."""
     try:
+        if ext in (".html", ".htm") and text:
+            found = outline_html(text)
+            if found[1]:
+                return found
         if not text:
             return "empty", []
         if ext in SHEETS:
@@ -509,19 +581,26 @@ def name_of(label):
 def attachments(lines, ext):
     """{line number: [(line number, text)]} of what belongs to a line but is listed elsewhere:
     the comments on a row of a sheet, the notes and comments of a Word paragraph, the comments on a slide."""
-    out, rows, hidden, notes, part, on_slide = {}, {}, (), {}, "", []
+    out, rows, hidden, notes, part, on_slide, spans = {}, {}, (), {}, "", [], {}
     if ext not in SHEETS | {".docx", ".docm", ".pptx", ".pptm"}:
         return out
     for n, line in enumerate(lines, 1):
         if line.startswith("# "):
             part, rows, on_slide = line[2:], {}, []
-            hidden = HIDDEN.get(re.sub(r"^Sheet: | \(hidden\)$", "", part), ()) if ext in SHEETS else ()
+            name = re.sub(r"^Sheet: | \(hidden\)$", "", part)
+            hidden, spans = HIDDEN.get(name, ()) if ext in SHEETS else (), {}
+            for _, start, end in MERGED.get(name, ()) if ext in SHEETS else ():
+                for k in range(start, min(end, start + 1000) + 1):
+                    spans.setdefault(k, []).append((start, end))
         elif ext in SHEETS:
             row = re.match(r"(\d+): |- (?:Comment on|Link in) \$?[A-Z]+\$?(\d+)", line)
             if row and row.group(1):
                 rows[int(row.group(1))] = n
                 if int(row.group(1)) in hidden:
                     out[n] = [(0, "(this row is hidden in Excel)")]
+                for start, end in spans.get(int(row.group(1)), ()):
+                    out.setdefault(n, []).append((0, "(a cell here is merged down to row %d, so it counts for those rows too)" % end if start == int(row.group(1))
+                                                  else "(a cell here is merged with row %d, which holds its value)" % start))
             elif row and int(row.group(2)) in rows:
                 out.setdefault(rows[int(row.group(2))], []).append((n, line))
         elif ext in (".pptx", ".pptm"):
@@ -663,7 +742,7 @@ def find(target, pattern, limit):
         wanted = re.compile(pattern, re.I)
     found, unread, texts, attached = [], [], {}, {}
     for path in walk(target) if os.path.isdir(target) else [target]:
-        ext = os.path.splitext(path)[1].lower()
+        ext = ext_of(path)
         try:
             lines = load(path).split("\n")
         except (ValueError, OSError) as exc:
@@ -734,7 +813,7 @@ def find(target, pattern, limit):
 def folder_map(root, limit):
     rows, skipped = [], 0
     for path in walk(root):
-        ext = os.path.splitext(path)[1].lower()
+        ext = ext_of(path)
         try:
             text = load(path)
         except (ValueError, OSError):
@@ -789,9 +868,10 @@ def main():
     except DocumentError as exc:
         sys.exit("skim: %s: %s" % (args.file, exc))
     except ValueError:
-        print("%s | %d bytes | binary, not shown" % (args.file, size))
+        newer = OLD.get(ext_of(args.file))
+        print("%s | %d bytes | binary, not shown%s" % (args.file, size, ". This format cannot be read here. Save or export it as %s" % newer if newer else ""))
         return
-    ext = os.path.splitext(args.file)[1].lower()
+    ext = ext_of(args.file)
     if args.lines:
         first, _, last = args.lines.partition("-")
         lines, start = text.split("\n"), max(1, int(first))

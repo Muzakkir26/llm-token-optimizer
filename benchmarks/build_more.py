@@ -3,7 +3,7 @@
   pip install python-docx openpyxl python-pptx reportlab
   pip download pypdf==7.4.2 --no-deps --no-binary :all:     (holds the real PDF for one task)
 """
-import base64, datetime, glob, json, os, random, re, shutil, tarfile, textwrap, zlib
+import base64, datetime, glob, json, os, random, re, shutil, tarfile, textwrap, zipfile, zlib
 from html import escape
 import docx, openpyxl, pptx
 from reportlab.lib.styles import getSampleStyleSheet
@@ -289,6 +289,55 @@ def detail_tasks():
     deck.save("T/details/review.pptx")
 
 
+def everyday_tasks():
+    """Ordinary files where a careless reader goes wrong: merged cells, day-first dates with decimal commas, crossed-out text, LibreOffice."""
+    from docx.oxml import parse_xml
+    random.seed(47)
+    folder("T/everyday/")
+    book = openpyxl.Workbook()
+    page = book.active
+    page.title = "Costs"
+    page.append(["Department", "Item", "Cost"])
+    at, sums = 2, {}
+    for name in ["Kitchen", "Garden", "Office", "Workshop", "Garage", "Kitchen", "Studio", "Garden", "Archive", "Kitchen"]:
+        count = random.randint(9, 24)
+        for k in range(count):
+            cost = random.randint(1000, 90000) / 100
+            sums[name] = sums.get(name, 0) + round(cost * 100)
+            page.append([name if not k else None, "Item %d" % random.randint(100, 999), cost])
+        page.merge_cells(start_row=at, end_row=at + count - 1, start_column=1, end_column=1)
+        at += count
+    book.save("T/everyday/costs.xlsx")
+    total, lines = 0, ["Datum;Kunde;Betrag"]
+    for n in range(420):
+        day = datetime.date(2025, 1, 1) + datetime.timedelta(random.randint(0, 364))
+        cents = random.randint(500, 480000)
+        total += cents if day >= datetime.date(2025, 9, 12) else 0
+        lines.append("%s;Kunde %d;%s" % (day.strftime("%d/%m/%Y"), random.randint(1, 60), "{:,.2f}".format(cents / 100).translate(str.maketrans(",.", ".,"))))
+    write("T/everyday/zahlungen.csv", "\n".join(lines) + "\n")
+    paper = docx.Document()
+    paper.add_heading("Rental agreement", 1)
+    for n in range(60):
+        paper.add_paragraph("Clause about %s. The parties confirm that they have read and understood it." % random.choice(["parking", "pets", "noise", "keys", "repairs", "heating"]))
+        if n == 31:
+            line = paper.add_paragraph("The deposit is EUR ")
+            line.add_run("2,400").font.strike = True
+            line.add_run(" 1,950 and is paid back within ")
+            line.add_run("30").font.strike = True
+            line.add_run(" 45 days.")
+    paper.save("T/everyday/rental.docx")
+    rows = "".join("<text:h text:outline-level='1'>Week %d</text:h><text:p>The team met on Monday and talked about the plan for the week and about open tasks.</text:p>%s" % (
+        n, "<text:p>Decision: the server moves to Tallinn on 14 October. Owner: Mirela.</text:p>" if n == 37 else "") for n in range(1, 53))
+    with zipfile.ZipFile("T/everyday/log.odt", "w") as z:
+        z.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        z.writestr("content.xml", "<office:document-content xmlns:office='urn:oasis:names:tc:opendocument:xmlns:office:1.0' xmlns:text='urn:oasis:names:tc:opendocument:xmlns:text:1.0' "
+                   "office:version='1.2'><office:body><office:text>%s</office:text></office:body></office:document-content>" % rows)
+        z.writestr("META-INF/manifest.xml", "<manifest:manifest xmlns:manifest='urn:oasis:names:tc:opendocument:xmlns:manifest:1.0'>"
+                   "<manifest:file-entry manifest:full-path='/' manifest:media-type='application/vnd.oasis.opendocument.text'/><manifest:file-entry "
+                   "manifest:full-path='content.xml' manifest:media-type='text/xml'/></manifest:manifest>")
+    write("T/everyday.json", json.dumps({"kitchen": sums["Kitchen"], "paid": total}))
+
+
 if __name__ == "__main__":
     folder(DOCS)
     converted_and_made_up()
@@ -300,4 +349,5 @@ if __name__ == "__main__":
     app_tasks()
     deep_tasks()
     detail_tasks()
+    everyday_tasks()
     print("ready")

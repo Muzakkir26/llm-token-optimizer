@@ -103,6 +103,25 @@ only added a turn. For files over 6,000 tokens that happened in 1 of 21. These r
   its comment. Now it shows both, and all 6 runs were right. The failed runs are in the file as `1.7 first try`.
 - The first ten were measured before that last correction, which changed only how documents are read.
 
+## Version 1.8
+
+`version-1.8.csv` holds 136 runs on ordinary files that a careless reader gets wrong (`SET=everyday`): a cost sheet with merged cells, a payment list with
+day-first dates and decimal commas, a contract with crossed-out amounts, and a LibreOffice file. They were made to test what this version adds, so they favour it.
+
+| Tasks | Model | Runs per side and task | 1.8 against no skill | 1.6.1 against no skill |
+|---|---|---|---|---|
+| Four everyday files | Sonnet 5.6 | 3 | -16% (-20% to -12%) | -2% (-5% to +1%) |
+| Four everyday files | Haiku 5.5 | 5 | -28% (-33% to -23%) | -9% (-15% to -3%) |
+| The first ten | Haiku 5.5 | 4 | -9% (-16% to -2%) | -12% (-19% to -6%) |
+
+- **A wrong total in version 1.6.1.** Excel stores a merged cell once, on its first row, and `table.py` counted only that row. Asked for the total of a
+  department, Haiku gave a wrong answer in all 5 runs with version 1.6.1 and in none without the skill. With version 1.8 all 5 were right.
+- All other answers were correct on every side.
+- For the first ten, the runs without the skill and with 1.6.1 are those in `version-1.7.csv`. The difference from version 1.7 is within the usual
+  spread. In one of the four runs of "Long build log", Claude printed a list of 1,200 files, which made that task 17% dearer than without the skill.
+- **Without a model:** 480 questions about 160 random sheets with merged cells, four ways to write numbers and five ways to write dates were compared with
+  plain arithmetic. Version 1.6.1 gave a wrong or incomplete result in 313, version 1.8 in none.
+
 ## Length of the session rules
 
 `rules-length.csv` holds 146 runs. A review suggested shortening the rules the hook adds at the start of a session. A version with 93
@@ -132,7 +151,7 @@ python3 build_more.py
 SET=documents MODEL=haiku python3 bench.py 6 "" documents.jsonl
 ```
 
-The sets are `documents`, `calculations`, `mixed-chat`, `explain-chat`, `new`, `app`, `deep`, `medium` and `details`. Their questions and graders are in
+The sets are `documents`, `calculations`, `mixed-chat`, `explain-chat`, `new`, `app`, `deep`, `medium`, `details` and `everyday`. Their questions and graders are in
 `more_tasks.py`. Those runs were first made with several separate scripts. They were joined into these files afterwards, and the
 task files they build were compared with the originals.
 

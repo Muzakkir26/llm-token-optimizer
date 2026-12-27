@@ -16,7 +16,7 @@ On Windows, use `python` if `python3` is not found.
 
 | Need | Run |
 |---|---|
-| A fact from a Word, Excel, PowerPoint, PDF or Jupyter file | `python3 scripts/skim.py <file or folder> --find "word1\|word2"` |
+| A fact from a Word, Excel, PowerPoint, PDF, LibreOffice, e-mail (.eml), .epub, .rtf or Jupyter file | `python3 scripts/skim.py <file or folder> --find "word1\|word2"` |
 | Count, filter or add up rows of an Excel or CSV file | `python3 scripts/table.py <file> --where "Region=East" --sum Total --by Product` |
 | What a document, long file or folder holds | `python3 scripts/skim.py <file or folder>` |
 | One part of it | add `--show <function, section or sheet>` or `--lines 40-90` |
@@ -31,6 +31,7 @@ On Windows, use `python` if `python3` is not found.
 - Line numbers in documents refer to the extracted text, so use `--lines`, not Read.
 - Pictures and scanned pages have no text. If the answer may be in one, open the page itself.
 - Charts in Word and PowerPoint, comments, form fields, headers and footers are included. Charts in Excel are not, only their cells.
+- `~~text~~` is crossed out in the document. Do not report it as valid.
 - PDF needs `pip install pypdf` or `pdftotext`. Ask before installing.
 - If a message starting with `llm-token-optimizer:` replaces a file, read the ranges you need, or repeat the
   Read to get the whole file.

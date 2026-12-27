@@ -2,6 +2,7 @@
 """Turn a document into plain text that the other scripts can work on.
 
   Word (.docx), PowerPoint (.pptx), Excel (.xlsx, .xlsm), Jupyter (.ipynb): built in
+  LibreOffice (.odt, .ods, .odp), e-mail (.eml), e-books (.epub), .rtf: built in
   PDF: needs `pip install pypdf`, or the pdftotext program
 
 Headings, slides, sheets, pages and notebook cells become Markdown headings.
@@ -18,11 +19,17 @@ import subprocess
 import sys
 import zipfile
 import zlib
+from decimal import Decimal
 from xml.etree import ElementTree
 
-SHEETS = {".xlsx", ".xlsm"}
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
+
+SHEETS = {".xlsx", ".xlsm", ".ods"}
 OFFICE = {".docx", ".docm", ".pptx", ".pptm"} | SHEETS
-DOCUMENTS = OFFICE | {".pdf", ".ipynb"}
+OTHER = {".odt": "read_odt", ".ods": "read_ods", ".odp": "read_odp", ".eml": "read_eml", ".epub": "read_epub", ".rtf": "read_rtf"}
+DOCUMENTS = OFFICE | set(OTHER) | {".pdf", ".ipynb"}
+OLD = {".doc": ".docx", ".xls": ".xlsx", ".ppt": ".pptx", ".xlsb": ".xlsx", ".pages": ".docx", ".numbers": ".xlsx", ".key": ".pptx", ".msg": ".eml"}
 MAX_PART = 150_000_000  # refuse absurdly large parts, such as zip bombs
 
 
@@ -135,6 +142,10 @@ def cell_text(text):
 
 # ---------- Word ----------
 
+SYMBOLS = {"FE": "\u2612", "FD": "\u2612", "FC": "\u2713", "FB": "\u2717", "A8": "\u2610", "6F": "\u2610", "A7": "-", "B7": "-", "D8": "-",
+           "E0": "->", "E8": "->"}
+
+
 def run_text(node):
     """Visible text under a node. Tracked deletions and fallback copies are skipped."""
     name = local(node)
@@ -150,14 +161,34 @@ def run_text(node):
         return "\t"
     if name == "noBreakHyphen":
         return "-"
+    if name == "sym":  # a character of a symbol font, often a tick box
+        return SYMBOLS.get((attr(node, "char") or "").upper()[-2:], "[symbol]")
+    if name == "docPr" and (node.get("descr") or "").strip():
+        return "[Picture: %s]" % " ".join(node.get("descr").split())[:300]
+    if name in ("sSup", "sSub", "f", "rad") and "/math" in node.tag:
+        parts = {local(c): run_text(c) for c in node}
+        wrap = lambda t: t if re.fullmatch(r"\w+", t) else "(%s)" % t  # noqa: E731
+        return {"sSup": "{e}^{sup}", "sSub": "{e}_{sub}", "f": "{num}/{den}", "rad": "sqrt{deg}{e}"}[name].format(
+            **{k: "" if k == "deg" and not parts.get(k) else "[%s]" % parts[k] if k == "deg" else wrap(parts.get(k, ""))
+               for k in ("e", "sup", "sub", "num", "den", "deg")})
     if name in ("footnoteReference", "endnoteReference"):
         return "[%s %s]" % ("note" if name[0] == "f" else "endnote", attr(node, "id"))
     if name == "commentReference":
         return "[comment %s]" % attr(node, "id")
     text = "".join(run_text(c) for c in node)
+    if name == "r" and text.strip():
+        look = child(node, "rPr")
+        if look is not None:
+            if any(attr(c, "val") not in ("0", "false") for c in look if local(c) in ("strike", "dstrike")) \
+                    or look.get("strike") in ("sngStrike", "dblStrike"):
+                text = re.sub(r"\S(?:.*\S)?", lambda m: "~~%s~~" % m.group(), text, count=1, flags=re.S)
+            high = child(look, "vertAlign")
+            if re.fullmatch(r"[-+\u2212]?\d+", text) and (
+                    high is not None and attr(high, "val") == "superscript" or int(look.get("baseline") or 0) > 0):
+                text = "^" + text  # m2 with a raised 2, or 10 to the power of 6
     if name == "hyperlink" and node.get("told") and node.get("told") not in text:
         text += " <%s>" % node.get("told")
-    return node.get("told", "") + text + "\n" if name == "p" else text
+    return node.get("told", "") + text.replace("~~~~", "") + "\n" if name == "p" else text
 
 
 ROMAN = ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"))
@@ -519,7 +550,21 @@ def letters(n):
 HIDDEN = {}  # sheet name: the numbers of its hidden rows, for table.py
 
 
-def sheet_notes(pack, name, page, rows, shares):
+MERGED = {}  # sheet name: [(column, first row, last row)] of cells merged downwards, for table.py
+
+
+def merged_note(name, ranges_of):
+    """Excel stores a merged cell once, on its first row. Say which rows it stands for."""
+    MERGED[name] = []
+    for ref in ranges_of:
+        m = re.fullmatch(r"([A-Z]+)(\d+):([A-Z]+)(\d+)", ref or "")
+        if m and int(m.group(4)) > int(m.group(2)):
+            MERGED[name].append((column(m.group(1)), int(m.group(2)), int(m.group(4))))
+    down = ["%s%d-%d" % (letters(c + 1), a, b) for c, a, b in MERGED[name]]
+    return ["- Merged downwards, written only on the first row: %s%s" % (", ".join(down[:30]), " and %d more" % (len(down) - 30) if len(down) > 30 else "")] if down else []
+
+
+def sheet_notes(pack, name, page, rows, shares, money):
     """What belongs to a sheet but is not in its cells: hidden rows, comments, links and print headers.
     rows are the hidden ones, shares is {column number: a value} for the columns with percentages."""
     out = []
@@ -527,6 +572,8 @@ def sheet_notes(pack, name, page, rows, shares):
         first = next(iter(shares.values()))
         out.append("- Percentages in Excel, given here as fractions (%s is %s%%): column %s" % (
             first, "%.10g" % (float(first) * 100), ", ".join(letters(c) for c in sorted(shares)[:30])))
+    if money:
+        out.append("- Currency in Excel: %s" % "; ".join("%s in column %s" % (sign, ", ".join(letters(c) for c in sorted(cols)[:30])) for sign, cols in list(money.items())[:9]))
     if rows:
         shown = ranges(rows).split(", ")
         out.append("- Hidden rows, listed above like the others: %s%s" % (", ".join(shown[:30]), " and more, %d in all" % len(rows) if len(shown) > 30 else ""))
@@ -539,13 +586,20 @@ def sheet_notes(pack, name, page, rows, shares):
     try:
         links, web = pack.links(name), pack.web(name)
         newer = any(kind == "threadedComment" for kind, _ in links.values())
+        drawn = []
         for kind, target in links.values():
+            if kind == "drawing":
+                for what, chart in pack.links(target).values():
+                    if what == "chart":
+                        title = child(pack.xml(chart), "chart", "title")
+                        drawn.append("- Chart%s, drawn from cells" % (": " + " ".join(run_text(title).split()) if title is not None else ""))
             talk = pack.xml(target) if kind == ("threadedComment" if newer else "comments") else None
             for note in talk.iter() if talk is not None else []:
                 if local(note) in ("comment", "threadedComment") and note.get("ref"):
                     text = " ".join("".join(c.text or "" for c in note.iter() if local(c) in ("t", "text")).split())
                     if text:
                         out.append("- Comment on %s: %s" % (note.get("ref"), text))
+        out += drawn[:10] + (["- %d more charts" % (len(drawn) - 10)] if len(drawn) > 10 else [])
         cells = child(page, "hyperlinks")
         for link in cells if cells is not None else []:
             if web.get(attr(link, "id")):
@@ -561,22 +615,28 @@ def sheet_notes(pack, name, page, rows, shares):
     return list(dict.fromkeys(out))
 
 def number_styles(pack):
-    """Positions of the cell styles that show a number as a date or time, and of those that show a percentage."""
-    root, custom, found, percent, percents = pack.xml("xl/styles.xml"), {}, set(), {"9", "10"}, set()
+    """{position of a cell style: how it shows a number}: "date", "hours", "percent", a number of digits, or a currency."""
+    root, custom, found = pack.xml("xl/styles.xml"), {"9": "percent", "10": "percent", "46": "hours"}, {}
+    custom.update((str(n), "date") for n in (*range(14, 23), 45, 47))
     if root is None:
-        return found, percents
+        return found
     for fmt in child(root, "numFmts") if child(root, "numFmts") is not None else []:
         code = re.sub(r'"[^"]*"|\\.|\[(?!h|m|s)[^\]]*\]', "", fmt.get("formatCode", ""), flags=re.I)
-        custom[fmt.get("numFmtId")] = bool(re.search(r"[ymdhs]", code, re.I)) and "general" not in code.lower()
-        if "%" in code:
-            percent.add(fmt.get("numFmtId"))
+        money = re.search(r"\[\$([^\]-]+)|([$\u20ac\u00a3\u00a5])|\"\s*(EUR|USD|GBP|CHF|JPY|CNY|INR|SEK|NOK|DKK|PLN|CAD|AUD)\s*\"", fmt.get("formatCode", ""))
+        custom[fmt.get("numFmtId")] = (
+            "percent" if "%" in code else "hours" if re.match(r"\[(h+|m+|s+)\]", code, re.I) else
+            "date" if re.search(r"[ymdhs]", code, re.I) and "general" not in code.lower() else
+            len(code) if re.fullmatch(r"0{2,}", code) else (money.group(1) or money.group(2) or money.group(3)).strip() if money else None)
     for n, xf in enumerate(child(root, "cellXfs") if child(root, "cellXfs") is not None else []):
-        fmt = xf.get("numFmtId", "0")
-        if custom.get(fmt, int(fmt) in range(14, 23) or int(fmt) in (45, 46, 47)):
-            found.add(str(n))
-        elif fmt in percent:
-            percents.add(str(n))
-    return found, percents
+        if custom.get(xf.get("numFmtId", "0")):
+            found[str(n)] = custom[xf.get("numFmtId", "0")]
+    return found
+
+
+def hours(value):
+    """A length of time such as 36:30:00, which Excel stores as 1.52 days."""
+    seconds = round(float(value) * 86400)
+    return "%s%d:%02d:%02d" % ("-" if seconds < 0 else "", abs(seconds) // 3600, abs(seconds) // 60 % 60, abs(seconds) % 60)
 
 
 def as_date(value, base):
@@ -617,7 +677,7 @@ def read_xlsx(path):
     props = child(root, "workbookPr")
     base = datetime.datetime(1904, 1, 1) if props is not None and props.get("date1904") in ("1", "true") \
         else datetime.datetime(1899, 12, 30)
-    (dates, percents), out = number_styles(pack), []
+    looks, out = number_styles(pack), []
     for sheet in child(root, "sheets"):
         rel = next((v for k, v in sheet.attrib.items() if k.endswith("}id")), None)
         kind, name = links.get(rel, ("", ""))
@@ -630,7 +690,7 @@ def read_xlsx(path):
             out.append("- %s\n" % ("Only a chart, no cells" if kind == "chartsheet" else "A dialog or macro sheet, not read" if page is not None else
                                    "WARNING, this sheet could not be read. The file is damaged there"))
             continue
-        last, unseen, shares = 0, set(), {}
+        last, unseen, shares, money = 0, set(), {}, {}
         for row in child(page, "sheetData") if child(page, "sheetData") is not None else []:
             last = int(row.get("r") or last + 1)
             if row.get("hidden") in ("1", "true"):
@@ -646,13 +706,22 @@ def read_xlsx(path):
                     value = run_text(cell)
                 elif kind == "b":
                     value = "TRUE" if value == "1" else "FALSE"
-                elif kind == "n" and value and cell.get("s") in dates:
-                    value = as_date(value, base)
                 elif kind == "n" and value:
-                    if len(value) > 15:
+                    look = looks.get(cell.get("s"))
+                    if look == "date":
+                        value = as_date(value, base)
+                    elif look == "hours":
+                        value = hours(value)
+                    elif isinstance(look, int) and value.isdigit():
+                        value = value.zfill(look)  # a postcode such as 01234
+                    elif len(value) > 15 and not value.isdigit():
                         value = "%.15g" % float(value)  # 721.1900000000001 is stored for 721.19
-                    if cell.get("s") in percents:
+                        if re.search(r"e\+(1\d|2[0-4])$", value):
+                            value = format(Decimal(value), "f")  # a long id or account number
+                    if look == "percent":
                         shares.setdefault(at + 1, value)
+                    elif isinstance(look, str) and look not in ("date", "hours"):
+                        money.setdefault(look, set()).add(at + 1)
                 if not value and child(cell, "f") is not None:
                     value = "=" + (child(cell, "f").text or "")  # never calculated
                 if value and at - width > 20:  # a long gap: name the cell instead of writing commas
@@ -665,7 +734,9 @@ def read_xlsx(path):
                 out.append("%d: %s" % (last, ",".join(
                     '"%s"' % c.replace('"', '""').replace("\n", " ") if re.search(r'[",\n]', c) else c for c in cells)))
         HIDDEN[sheet.get("name")] = unseen
-        out += sheet_notes(pack, name, page, unseen, shares)
+        merged = child(page, "mergeCells")
+        out += merged_note(sheet.get("name"), [m.get("ref") for m in merged] if merged is not None else [])
+        out += sheet_notes(pack, name, page, unseen, shares, money)
         out.append("")
     return "\n".join(out)
 
@@ -806,8 +877,13 @@ LETTERS = {0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl
 
 def extract(path):
     """Return the text of a document. Raise DocumentError if it cannot be read."""
+    ext = os.path.splitext(path)[1].lower()
     try:
-        text = READERS[os.path.splitext(path)[1].lower()](path)
+        if ext in OTHER:
+            import formats
+            text = getattr(formats, OTHER[ext])(path)
+        else:
+            text = READERS[ext](path)
     except DocumentError:
         raise
     except (ArithmeticError, AttributeError, EOFError, LookupError, RuntimeError, TypeError, ValueError,
@@ -822,8 +898,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", help="a .docx, .pptx, .xlsx, .ipynb or .pdf file")
     args = ap.parse_args()
-    if os.path.splitext(args.file)[1].lower() not in READERS:
-        ap.error("supported types: %s" % ", ".join(sorted(READERS)))
+    if os.path.splitext(args.file)[1].lower() not in DOCUMENTS:
+        ap.error("supported types: %s" % ", ".join(sorted(DOCUMENTS)))
     try:
         print(extract(args.file), end="")
     except (DocumentError, OSError) as exc:

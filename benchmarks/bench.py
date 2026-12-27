@@ -1,7 +1,7 @@
 """bench.py sanity          check the graders
    bench.py 3 "" out.jsonl  run every task 3 times with and without the skill. This costs money.
    SETUPS=with,without,name adds a setup whose instructions are in setups/name.md. "skill" is the skill without its hook
-   SET=documents|calculations|mixed-chat|explain-chat|new|app|deep|medium|details runs another set (build_more.py first). The default is the first ten tasks
+   SET=documents|calculations|mixed-chat|explain-chat|new|app|deep|medium|details|everyday runs another set (build_more.py first). The default is the first ten tasks
    MODEL=haiku picks the model (default sonnet)"""
 import json,os,re,sys,random,threading,argparse,csv,io,statistics,importlib.util,time,shutil,subprocess
 from concurrent.futures import ThreadPoolExecutor

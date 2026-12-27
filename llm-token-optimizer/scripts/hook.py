@@ -57,7 +57,7 @@ RULES = """Rules for this session, to save tokens without losing quality:
   options and offers nobody asked for, recaps, and anything the user already has.
 - Finish the task, edits included, before you reply. Keep every test, check, warning and caveat that matters."""
 CACHE = os.path.join(os.path.expanduser("~"), ".cache", "llm-token-optimizer")
-SKIP_EXTS = {".pdf", ".ipynb", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
+SKIP_EXTS = {".pdf", ".ipynb", ".eml", ".rtf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 MAX_BYTES = 5_000_000
 # Commands whose output is a log. Anything else, such as a diff, is left alone.
 NOISY = re.compile(
@@ -115,7 +115,7 @@ def clean_up(days=7):
 
 def outline_for(event, path, how):
     """Return an outline to show in place of a long file, or None to show the file."""
-    ext = os.path.splitext(path)[1].lower()
+    ext = skim.ext_of(path)
     if ext in SKIP_EXTS or not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
         return None
     # The cheap checks come first. A token is never less than one byte, and most files are too short.

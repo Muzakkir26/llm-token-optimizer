@@ -103,6 +103,15 @@ def sets(has, load, same):
         "hidden rows": ("details", ["How many articles does prices.xlsx list, and are any of them hidden in Excel? Which ones?"],
                         has(r"\b238\b", "1040", "1041", "1042", "1077")),
         "chart values": ("details", ["In review.pptx, in which quarter were returns highest, and how many were there?"], has("Q3", r"\b58\b"))}
+    if os.path.exists("T/everyday.json"):
+        with open("T/everyday.json") as fh:
+            right = json.load(fh)
+        cents = lambda c: r"%s[.,]%02d\b" % (re.sub(r"(\d)(?=(\d{3})+$)", r"\1[,. ]?", str(c // 100)), c % 100)  # noqa: E731
+        out["everyday"] = {
+            "merged cells": ("everyday", ["In costs.xlsx, what is the total cost of the Kitchen department?"], has(cents(right["kitchen"]))),
+            "day-first dates": ("everyday", ["In zahlungen.csv, what is the total Betrag from 12 September 2025 to the end of the year?"], has(cents(right["paid"]))),
+            "crossed-out text": ("everyday", ["According to rental.docx, how high is the deposit and within how many days is it paid back?"], has("1[.,]?950", r"\b45\b")),
+            "LibreOffice file": ("everyday", ["In log.odt, where does the server move, when, and who owns it?"], has("Tallinn", "14 October|October 14", "Mirela"))}
     if os.path.exists("T/deep.json"):
         with open("T/deep.json") as fh:
             right = json.load(fh)

@@ -365,12 +365,41 @@ class Skim(unittest.TestCase):
 
     def test_folder_map(self):
         out = run("skim.py", SKILL).stdout
-        self.assertIn("12 files", out)
+        self.assertIn("13 files", out)
         self.assertIn("count_tokens.py | ", out)
         self.assertIn("get_encoder", out)
 
     def test_empty_file(self):
         self.assertIn("empty", self.skim("a.md", ""))
+
+
+class Outlines(unittest.TestCase):
+    def outline(self, name, text, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, name)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            res = run("skim.py", path, *args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout
+
+    def test_more_languages(self):
+        for name, text, wanted in (
+                ("a.sql", "-- create table no (\nCREATE TABLE users (\n  id int\n);\ncreate function f() returns int as $$\n select 1;\n$$ language sql;\n", ("L2-4  CREATE TABLE users", "L5-7  create function f()")),
+                ("a.css", ".a,\n.b {\n  color: red;\n}\n@media (x) {\n  .c { d: e }\n}\n", ("L1-4  .a, .b", "L5-7  @media (x)", "  L6  .c { d: e }")),
+                ("a.proto", "service S {\n  rpc Go(A) returns (A);\n}\n", ("L1-3  service S", "  L2  rpc Go(A)")),
+                ("a.tf", "# resource no\nresource \"a\" \"b\" {\n  c = 1\n}\n", ("L2-4  resource",)),
+                ("a.lua", "local function a(x)\n  return 1\nend\n", ("L1-3  local function a(x)",)),
+                ("a.ex", "defmodule A do\n  def go(x) do\n    x\n  end\nend\n", ("L1-5  defmodule A do", "  L2-4  def go(x) do")),
+                ("Makefile", "A = 1\nbuild: x\n\tgo\n\ntest:\n\tgo\n", ("L2-3  build: x", "L5-6  test:")),
+                ("Dockerfile", "FROM a\nRUN x \\\n  y\nCMD z\n", ("L1  FROM a", "L2-3  RUN x", "L4  CMD z")),
+                ("a.html", "<html><title>T</title>\n<h1>One</h1>\n<script>\nx\n</script>\n", ("L1  title: T", "L2  # One", "L3-5  <script>")),
+                ("a.ts", "class C {\n  constructor(a: string) { b(); }\n  get v(): number { return 1; }\n  run = (x: number) => {\n    y(x);\n  };\n}\n",
+                 ("  L2  constructor(a: string)", "  L3  get v(): number", "  L4-6  run = (x: number)"))):
+            out = self.outline(name, text)
+            for part in wanted:
+                self.assertIn(part, out, name)
+            self.assertNotIn(" no", out)
 
 
 class Hook(unittest.TestCase):
@@ -1208,6 +1237,99 @@ class Office(unittest.TestCase):
         self.assertEqual(filled_in({}), [])
         self.assertIn("could not all be read", filled_in({"/Annots": [None]})[0])
 
+    def test_merged_cells_count_for_all_their_rows(self):
+        cell = '<c r="%s" t="inlineStr"><is><t>%s</t></is></c>'
+        rows = ('<row r="1">' + cell % ("A1", "Region") + cell % ("B1", "N") + '</row><row r="2">' + cell % ("A2", "North") + '<c r="B2"><v>3</v></c></row>'
+                '<row r="3"><c r="B3"><v>4</v></c></row><row r="4">' + cell % ("A4", "South") + '<c r="B4"><v>5</v></c></row><row r="5">' + cell % ("A5", "East") + '</row>')
+        page = {"xl/worksheets/sheet1.xml": '<worksheet><sheetData>%s</sheetData><mergeCells><mergeCell ref="A2:A3"/><mergeCell ref="B4:B5"/></mergeCells></worksheet>' % rows}
+        out = self.book("--sum", "N", "--by", "Region", script="table.py", **page)
+        self.assertIn("North: N = 7 | rows 2", out)
+        self.assertIn("South: N = 5 | rows 1", out)
+        self.assertIn("ALL GROUPS: N = 12", out)  # the merged amount counts once
+        self.assertIn("2 of 4 rows match", self.book("--where", "Region=North", script="table.py", **page))
+        self.assertIn("(a cell here is merged down to row 3", self.book("--find", "north", **page))
+
+    def test_number_formats(self):
+        styles = ('<styleSheet><numFmts><numFmt numFmtId="170" formatCode="[h]:mm"/><numFmt numFmtId="171" formatCode="00000"/>'
+                  '<numFmt numFmtId="172" formatCode="#,##0.00\\ [$\u20ac-407]"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="170"/><xf numFmtId="171"/>'
+                  '<xf numFmtId="172"/></cellXfs></styleSheet>')
+        cells = "".join('<c r="%s1" s="%d"><v>%s</v></c>' % c for c in (("A", 1, "1.5"), ("B", 2, "1234"), ("C", 3, "12.5"), ("D", 0, "12345678901234567")))
+        out = self.book(**{"xl/styles.xml": styles, "xl/worksheets/sheet1.xml": '<worksheet><sheetData><row r="1">%s</row></sheetData></worksheet>' % cells})
+        self.assertIn("1: 36:00:00,01234,12.5,12345678901234567", out)
+        self.assertIn("- Currency in Excel: \u20ac in column C", out)
+
+    def test_word_crossed_out_text_tick_boxes_and_powers(self):
+        run_of = '<w:r><w:rPr>%s</w:rPr>%s</w:r>'
+        body = ("<w:p>" + run_of % ("", "<w:t>Price </w:t>") + run_of % ("<w:strike/>", "<w:t>99</w:t>") + run_of % ('<w:strike w:val="0"/>', "<w:t> 80 per m</w:t>")
+                + run_of % ('<w:vertAlign w:val="superscript"/>', "<w:t>2</w:t>") + run_of % ("", '<w:sym w:font="Wingdings" w:char="F0FE"/>') + "</w:p>")
+        out = self.office("a.docx", {"word/document.xml": "<w:document><w:body>%s</w:body></w:document>" % body})
+        self.assertIn("Price ~~99~~ 80 per m^2\u2612", out)
+
+    ODF = ('xmlns:office="urn:o" xmlns:text="urn:t" xmlns:table="urn:b" xmlns:style="urn:s" xmlns:dc="urn:d" xmlns:draw="urn:w" xmlns:presentation="urn:p" xmlns:xlink="urn:x"')
+
+    def odf(self, name, body, *args, styles="", script="skim.py"):
+        kind = {"odt": "text", "ods": "spreadsheet", "odp": "presentation"}[name[-3:]]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, name)
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("content.xml", "<office:document-content %s><office:automatic-styles>%s</office:automatic-styles><office:body><office:%s>%s</office:%s>"
+                           "</office:body></office:document-content>" % (self.ODF, styles, kind, body, kind))
+            res = run(script, path, *(args or ("--lines", "1-99")))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout
+
+    def test_libreoffice_text(self):
+        styles = ('<text:list-style style:name="L"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/>'
+                  '<text:list-level-style-number text:level="2" style:num-format="1" text:display-levels="2"/></text:list-style>'
+                  '<style:style style:name="X"><style:text-properties style:text-line-through-style="solid"/></style:style>')
+        item = "<text:list-item><text:p>%s</text:p>%s</text:list-item>"
+        out = self.odf("a.odt", '<text:h text:outline-level="2">Terms</text:h><text:list text:style-name="L">' + item % ("One", "") + item % (
+            "Two", "<text:list>" + item % ("Cap", "") + item % ("Limit", "") + "</text:list>") + '</text:list><text:p>Fee<text:s text:c="2"/><text:span text:style-name="X">90</text:span> 80'
+            "<office:annotation><dc:creator>Ana</dc:creator><text:p>Check</text:p></office:annotation></text:p>", styles=styles)
+        for part in ("## Terms", "1. One", "2. Two", "2.1 Cap", "2.2 Limit", "Fee  ~~90~~ 80 [comment by Ana: Check]"):
+            self.assertIn(part, out)
+
+    def test_libreoffice_sheet_and_slides(self):
+        text = '<table:table-cell office:value-type="string"%s><text:p>%s</text:p></table:table-cell>'
+        value = '<table:table-cell office:value-type="float" office:value="%s"><text:p>x</text:p></table:table-cell>'
+        body = ('<table:table table:name="Data"><table:table-row>' + text % ("", "Region") + text % ("", "N") + "</table:table-row><table:table-row>"
+                + text % (' table:number-rows-spanned="2"', "North") + value % 3 + '</table:table-row><table:table-row table:visibility="collapse"><table:covered-table-cell/>'
+                + value % 4 + '</table:table-row><table:table-row table:number-rows-repeated="1048000"><table:table-cell/></table:table-row></table:table>')
+        self.assertIn("North: N = 7 | rows 2", self.odf("a.ods", body, "--sum", "N", "--by", "Region", script="table.py"))
+        self.assertIn("- Hidden rows, listed above like the others: 3", self.odf("a.ods", body))
+        out = self.odf("a.odp", '<draw:page><draw:frame presentation:class="title"><draw:text-box><text:p>Plan</text:p></draw:text-box></draw:frame><draw:frame><draw:text-box>'
+                                '<text:p>Body</text:p></draw:text-box></draw:frame></draw:page>')
+        self.assertIn("# Slide 1: Plan", out)
+        self.assertIn("Body", out)
+
+    def test_mail_books_and_rtf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def text(name, data):
+                path = os.path.join(tmp, name)
+                with open(path, "wb") as fh:
+                    fh.write(data)
+                return run("skim.py", path, "--lines", "1-99").stdout
+            out = text("a.eml", b"From: a@example.com\nSubject: Offer\nContent-Type: text/html; charset=utf-8\n\n<style>x{}</style><h2>Price</h2><p>Was <s>90</s> 80 <a href='https://example.com/q'>terms</a></p>")
+            for part in ("# E-mail: Offer", "## Price", "Was ~~90~~ 80 terms <https://example.com/q>"):
+                self.assertIn(part, out)
+            self.assertNotIn("x{}", out)
+            out = text("a.rtf", rb"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0 Arial;}}{\*\generator Secret;}Caf\'e9 \u8364? 5\par {\strike old} new\par}")
+            self.assertIn("Caf\u00e9 \u20ac 5", out)
+            self.assertIn("~~old~~ new", out)
+            self.assertIn("ab\u00e9", text("b.rtf", rb"{\rtf1 ab\'e9"))  # cut off
+            self.assertNotIn("Arial", out)
+            self.assertNotIn("Secret", out)
+            with zipfile.ZipFile(os.path.join(tmp, "a.epub"), "w") as z:
+                z.writestr("META-INF/container.xml", '<container><rootfile full-path="b/c.opf"/></container>')
+                z.writestr("b/c.opf", '<package><manifest><item id="i" href="one%20x.html"/></manifest><spine><itemref idref="i"/><itemref idref="gone"/></spine></package>')
+                z.writestr("b/one x.html", "<html><head><title>no</title></head><body><h1>Start</h1><ol><li>first<li>second</ol></body></html>")
+            out = run("skim.py", os.path.join(tmp, "a.epub"), "--lines", "1-99").stdout
+            for part in ("# Start", "1. first", "2. second", "WARNING, a chapter is missing"):
+                self.assertIn(part, out)
+            with open(os.path.join(tmp, "a.doc"), "wb") as fh:
+                fh.write(b"\xd0\xcf\x11\xe0\0\0")
+            self.assertIn("Save or export it as .docx", run("skim.py", os.path.join(tmp, "a.doc")).stdout)
+
     def test_sums_say_that_rows_are_hidden(self):
         out = self.book("--sum", "Rate", script="table.py")
         self.assertIn("Rate = 0.375 | rows 3", out)
@@ -1271,7 +1393,35 @@ class Table(unittest.TestCase):
         self.assertIn("N = 10 | rows 3 | average 3.33 | lowest 0.30 |", self.table("--sum", "N", rows="A,N\nx,0.3\ny,4.2\nz,5.5\n"))
 
     def test_unclear_numbers_are_not_guessed(self):
-        self.assertIn("2 cells", self.table("--sum", "N", rows="A,N\nx,\"1.240,50\"\ny,5%\nz,3\n"))
+        self.assertIn("2 cells", self.table("--sum", "N", rows="A,N\nx,\"1.240,50\"\ny,5%\nz,3.25\n"))  # both kinds of decimal sign
+        self.assertIn("CAREFUL: numbers such as 1.500 may be thousands", self.table("--sum", "N", rows="A,N\nx,1.500\ny,2.250\n"))
+
+    def test_numbers_of_other_countries(self):
+        out = self.table("--sum", "N", rows="A;N\nx;1.240,50\ny;2,5\nz;1.000\n")
+        self.assertIn("N = 2243 | rows 3", out)
+        self.assertIn("decimal comma", out)
+        self.assertIn("2 of 3 rows match", self.table("--where", "N>2,5", rows="A;N\nx;1.240,50\ny;2,5\nz;1.000\n"))
+        self.assertIn("N = 1240.50 | rows 2", self.table("--sum", "N", rows="A,N\nx,1 200.50\ny,40 EUR\n"))
+        self.assertIn("mixes currencies (EUR, USD)", self.table("--sum", "N", rows="A,N\nx,5 EUR\ny,USD 3\n"))
+
+    def test_dates_of_other_countries(self):
+        rows = "D,N\n03/06/2025,1\n13/06/2025,2\n2025-06-05,4\nJun 7 2025,8\n09.06.2025,16\n"
+        self.assertIn("N = 30 | rows 4", self.table("--where", "D>=2025-06-04", "--sum", "N", rows=rows))
+        self.assertIn("2025-06: N = 31 ", self.table("--by", "D:month", "--sum", "N", rows=rows))
+        self.assertIn("2025-03: N = 3 ", self.table("--by", "D:month", "--sum", "N", rows="D,N\n03/06/2025,1\n03/16/2025,2\n"))
+        unclear = "D,N\n03/06/2025,1\n04/06/2025,2\n"
+        self.assertIn("2025-06: N = 3 ", self.table("--by", "D:month", "--sum", "N", "--dates", "day-first", rows=unclear))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.csv")
+            with open(path, "w") as fh:
+                fh.write(unclear)
+            self.assertIn("not clear whether the day or the month comes first", run("table.py", path, "--where", "D>=2025-06-01").stderr)
+        self.assertIn("NOT COMPARED, left out: 1 cells in D, such as soon", self.table("--where", "D>=2025-01-01", rows="D,N\n2025-06-01,1\nsoon,2\n"))
+
+    def test_groups_that_may_be_one(self):
+        out = self.table("--by", "A", "--sum", "N", rows="A,N\nx,1\nX,2\n,3\n")
+        self.assertIn("differ only in capitals or spaces: x / X", out)
+        self.assertIn("CAREFUL: 1 rows have no A", out)
 
     def test_excel(self):
         res = run("table.py", os.path.join(HERE, "samples", "orders.xlsx"), "--where", "date=2025-03-08", "--sum", "amount")

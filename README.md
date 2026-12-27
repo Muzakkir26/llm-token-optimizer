@@ -4,7 +4,7 @@ A Claude skill that cuts token use while aiming to keep answers just as good. It
 assistant and eight scripts that need only Python 3.9 or later.
 PDF files also need `pip install pypdf`.
 
-Current version: **1.7.0**
+Current version: **1.8.0**
 
 | Script | What it does |
 |---|---|
@@ -13,6 +13,7 @@ Current version: **1.7.0**
 | `compress.py` | Shortens prose, logs and code comments, and reports the percentage saved |
 | `count_tokens.py` | Estimates tokens and cost for a file or folder |
 | `documents.py` | Gets the text out of Word, Excel, PowerPoint, PDF and Jupyter files, for the scripts above |
+| `formats.py` | The same for LibreOffice, e-mail, e-books and RTF |
 | `tidy.py` | Turns JSON records into a table with the same data |
 | `hook.py` | Makes Claude Code apply `skim.py`, `compress.py` and `tidy.py` automatically |
 | `audit.py` | Shows where the tokens went in a Claude Code session and what was avoidable |
@@ -62,7 +63,11 @@ These need the hook. With the skill alone, the same questions cost about 21% les
 
 Since version 1.7 the scripts also read what Office keeps outside the plain text: automatic clause numbers, comments, chart values, slide
 footers, hidden rows and columns, link addresses, and filled-in PDF form fields. When a search finds a row or paragraph, its comment comes with it.
-On four new questions about such details, the cost was 32% lower on Sonnet and 42% lower on Haiku than without the skill, and all answers were right.
+On four questions about such details, the cost was 32% lower on Sonnet and 42% lower on Haiku than without the skill, and all answers were right.
+
+Version 1.8 also reads LibreOffice files (`.odt`, `.ods`, `.odp`), e-mail (`.eml`), e-books (`.epub`) and `.rtf`. It marks crossed-out text, and it adds up
+sheets with merged cells, decimal commas (1.240,50) and dates such as 13/06/2025 correctly. If it cannot tell whether 03/06/2025 is in March or June, it says so
+instead of guessing. The old formats `.doc`, `.xls` and `.ppt` have to be saved in the new format first.
 
 ### Long chats and calculations
 

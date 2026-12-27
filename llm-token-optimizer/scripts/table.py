@@ -7,7 +7,7 @@
   table.py sales.csv --where "Date=2025-06" --sum Total --by Date:month
   table.py sales.csv --where "Total>1000" --cols "Invoice,Customer,Total"
 
-Works on .xlsx, .xlsm, .csv and .tsv. Conditions are = != > < >= <= and ~ (contains),
+Works on .xlsx, .xlsm, .ods, .csv and .tsv. Conditions are = != > < >= <= and ~ (contains),
 in any letter case. Several --where must all be true. Dates are written YYYY-MM-DD,
 and Date=2025-06 or Date=2025 means the whole month or year. "INV*" matches a start.
 Rows labelled Total or Subtotal are left out, and cells that are not numbers are
@@ -15,6 +15,7 @@ reported, so a sum is never quietly wrong. Amounts in different currencies are n
 """
 import argparse
 import csv
+import datetime
 import io
 import os
 import re
@@ -23,13 +24,75 @@ from decimal import Decimal, InvalidOperation
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
-from documents import HIDDEN, SHEETS, DocumentError, extract  # noqa: E402
+from documents import HIDDEN, MERGED, SHEETS, DocumentError, extract  # noqa: E402
 from count_tokens import read_text  # noqa: E402
 
 
-def number(cell):
-    """The value of a plain number, 1,240.50, $5 or (5). None for anything unclear."""
+MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+CODES = "EUR|USD|GBP|CHF|JPY|CNY|INR|SEK|NOK|DKK|PLN|CAD|AUD"
+
+
+def day(cell, first=None):
+    """The ISO form of a date such as 13/06/2025, 13.06.2025, 7 June 2025 or 2025/06/13, or None.
+    first says whether the day or the month comes first in 03/06/2025: "day", "month" or None for not known."""
     text = cell.strip()
+    m = re.match(r"(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d\d)(?!\d)[ T,]*(.*)$", text)
+    if m:
+        a, b, year = int(m.group(1)), int(m.group(3)), int(m.group(4))
+        year += 0 if year > 99 else 2000 if year < 70 else 1900
+        first = "day" if m.group(2) == "." else first
+        if not first:
+            return None
+        d, mon, rest = (a, b, m.group(5)) if first == "day" else (b, a, m.group(5))
+    else:
+        m = re.match(r"(\d{4})/(\d{1,2})/(\d{1,2})(?!\d)[ T]*(.*)$", text)
+        if m:
+            year, mon, d, rest = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+        else:
+            m = re.match(r"(?:(\d{1,2})(?:st|nd|rd|th)?[ -])?([A-Za-z]{3,9})\.?[ -](?:(\d{1,2})(?:st|nd|rd|th)?,? )?(\d{4})(?!\d)[ ,]*(.*)$", text)
+            if not m or m.group(2)[:3].lower() not in MONTHS or not (m.group(1) or m.group(3)):
+                return None
+            d, mon, year, rest = int(m.group(1) or m.group(3)), MONTHS.index(m.group(2)[:3].lower()) + 1, int(m.group(4)), m.group(5)
+    try:
+        return str(datetime.date(year, mon, d)) + (" " + rest if rest else "")
+    except ValueError:
+        return None
+
+
+def order_of(cells):
+    """Whether 03/06/2025 in these cells has the day or the month first. None if they do not settle it."""
+    pairs = [m.groups() for m in (re.match(r"(\d{1,2})[/-](\d{1,2})[/-](?:\d{4}|\d\d)(?!\d)", c.strip()) for c in cells) if m]
+    day_first, month_first = any(int(a) > 12 for a, _ in pairs), any(int(b) > 12 for _, b in pairs)
+    return None if day_first == month_first else "day" if day_first else "month"
+
+
+def decimal_comma(cells):
+    """True if the cells hold numbers such as 1.240,50 and none such as 1,240.50."""
+    cells = [re.sub(r"^[-+(]*[$\u20ac\u00a3\u00a5]?\s*|\s*(?:[$\u20ac\u00a3\u00a5]|%s)?\)?$" % CODES, "", c.strip()) for c in cells]
+    comma = any(re.fullmatch(r"\d{1,3}(\.\d{3})+,\d+|\d+,(\d{1,2}|\d{4,})|\d{1,3}(\.\d{3}){2,}", c) for c in cells)
+    return comma and not any(re.fullmatch(r"\d{1,3}(,\d{3})+\.\d+|\d*\.(\d{1,2}|\d{4,})|\d{1,3}(,\d{3}){2,}", c) for c in cells)
+
+
+def reader(cells, first=None):
+    """A function that puts the cells of one column in a form that can be compared: ISO dates and a decimal point."""
+    comma, first = decimal_comma(cells), order_of(cells) or first
+
+    def read(cell):
+        when = day(cell, first)
+        if when:
+            return when
+        if comma and re.fullmatch(r"[^\d]*[\d.]*(,\d+)?[^\d]*", cell.strip()):
+            return cell.replace(".", "").replace(",", ".")
+        return cell
+    read.comma = comma
+    read.unclear = [c for c in cells if not day(c, first) and day(c, "day") or not day(c, first) and day(c, "month")]
+    return read
+
+
+def number(cell):
+    """The value of a plain number, 1,240.50, 1 240.50, $5, 5 EUR or (5). None for anything unclear."""
+    text = re.sub(r"^(?:%s)\s*(?=[-\d.])|(?<=\d)\s*(?:%s)$" % (CODES, CODES), "", cell.strip())
+    text = re.sub(r"(?<=\d)[ \u00a0\u202f'\u2019](?=\d{3}(?:\D|$))", "", text) if re.search(r"^\D*\d{1,3}(?:[ \u00a0\u202f'\u2019]\d{3})+(?:\.\d+)?\D*$", text) else text
     negative = text.startswith("(") and text.endswith(")")
     text = re.sub(r"^([-+]?)\s*[$€£¥]\s*|\s*[€£$¥]$", r"\1", text.strip("()") if negative else text)
     if re.fullmatch(r"[-+]?\d{1,3}(,\d{3})+(\.\d+)?", text):
@@ -43,7 +106,7 @@ def number(cell):
 
 
 def currency(cell):
-    m = re.search("[$\u20ac\u00a3\u00a5]", cell)
+    m = re.search("[$\u20ac\u00a3\u00a5]|\\b(?:%s)\\b" % CODES, cell)
     return m.group() if m else ""
 
 
@@ -60,6 +123,7 @@ def show_number(value, average=False):
     return "%s.%s" % (whole, part.rstrip("0").ljust(2, "0"))
 
 
+FILLED = {}  # sheet name: {(row number, column)} that got the value of a merged cell above
 COMMENTS = {}  # (sheet name, row number): its comments
 
 
@@ -83,6 +147,17 @@ def sheets(path):
             out[-1][1].append((int(m.group(1)), next(csv.reader([m.group(2)]))))
         elif out and re.match(r"- Comment on [A-Z]+\d+: ", line):
             COMMENTS.setdefault((out[-1][0], int(re.search(r"\d+", line).group())), []).append(line)
+    for name, rows in out:  # a merged cell holds for every row it covers
+        by_row = dict(rows)
+        for col, start, end in MERGED.get(name, ()):
+            value = by_row[start][col] if start in by_row and col < len(by_row[start]) else ""
+            for n in range(start + 1, min(end, start + 100000) + 1) if value else ():
+                if n in by_row:
+                    row = by_row[n]
+                    row += [""] * (col + 1 - len(row))
+                    if not row[col]:
+                        row[col] = value
+                        FILLED.setdefault(name, set()).add((n, col))
     return out
 
 
@@ -114,7 +189,7 @@ def holds(cell, op, value):
         a, b = cell.lower(), value.lower()
         # Text has no useful order, except ISO dates.
         if op not in ("=", "!=") and not (re.match(r"\d{4}(-\d\d|$)", a) and re.match(r"\d{4}(-\d\d|$)", b)):
-            return False
+            return None  # cannot be compared
         if op in ("<=", ">", "=", "!=") and len(b) == 10 and re.match(r"\d{4}-\d\d-\d\d ", a):
             a = a[:10]  # a whole day, whatever the time
     return {"=": a == b, "!=": a != b, ">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b}[op]
@@ -128,6 +203,7 @@ def main():
     ap.add_argument("--by", metavar="COLUMN", help="one line per value of this column. For dates, Date:month or Date:year")
     ap.add_argument("--cols", metavar="A,B", help="columns to list")
     ap.add_argument("--sheet", metavar="NAME", help="sheet to use (default: the first with these columns)")
+    ap.add_argument("--dates", choices=("day-first", "month-first"), help="how to read 03/06/2025, if the column does not show it")
     ap.add_argument("--max", type=int, metavar="N", help="most rows or groups to print (default: 20 rows, 60 groups)")
     args = ap.parse_args()
     period = 0
@@ -163,21 +239,47 @@ def main():
         sys.exit("table: more than one column is called %s" % ", ".join(twice))
     place = {w: names.index(w.lower()) for w in wanted}
     get = lambda row, col: row[place[col]].strip() if place[col] < len(row) else ""  # noqa: E731
+    column_of = lambda c: [get(r, c) for _, r in rows[at + 1:] if get(r, c)]  # noqa: E731
+    read = {c: reader(column_of(c), args.dates and args.dates.split("-")[0]) for c in place}
+    ordered = [c for c, op, v in conditions if op != "~" and re.match(r"\d{4}-\d\d|\d{4}$", v)] + ([args.by] if period else [])
+    for c in ordered:
+        if read[c].unclear:
+            sys.exit("table: %s holds dates such as %s, and it is not clear whether the day or the month comes first. Find out or ask, then "
+                     "add --dates day-first or --dates month-first" % (c, read[c].unclear[0]))
+    skipped = {}
+
+    def fits(row):
+        for c, op, v in conditions:
+            result = holds(read[c](get(row, c)), op, v if op == "~" else read[c](v))
+            if result is None and get(row, c):
+                skipped.setdefault(c, []).append(get(row, c))
+            if not result:
+                return False
+        return True
     body, totals = [], 0
     for n, row in rows[at + 1:]:
         first = next((c for c in row if c.strip()), "")
         if re.match(r"(grand |sub-?)?totals?\b[\s:]*$", first.strip(), re.I):
             totals += 1
-        elif all(holds(get(row, c), op, v) for c, op, v in conditions):
+        elif fits(row):
             body.append((n, row))
     groups = {}
     for n, row in body:
         key = get(row, args.by) if args.by else ""
-        groups.setdefault(key[:period] if period else key, []).append((n, row))
+        if period:
+            iso = read[args.by](key)
+            key = iso[:period] if re.match(r"\d{4}-\d\d", iso) else "(no date)" if key else ""
+        groups.setdefault(key or ("(empty)" if args.by else ""), []).append((n, row))
     most = args.max or (60 if args.by else 20)
     # Said first, so that it is not lost when the output is cut or filtered.
     cut = " | ONLY %d OF %d GROUPS SHOWN" % (most, len(groups)) if args.by and len(groups) > most else ""
     print("%s%d of %d rows match%s" % (name + ": " if name else "", len(body), len(rows) - at - 1 - totals, cut))
+    for col, cells in skipped.items():
+        print("NOT COMPARED, left out: %d cells in %s, such as %s" % (len(cells), col, ", ".join(list(dict.fromkeys(cells))[:3])))
+    used = {place[c] for c in [c for c, _, _ in conditions] + ([args.by] if args.by else [])}
+    filled = {n for n, _ in body for col in used if (n, col) in FILLED.get(name, ())}
+    if filled:
+        print("merged cells count for every row they cover: %d of these rows" % len(filled))
     if not body:
         for col in dict.fromkeys(c for c, _, _ in conditions):
             print("%s holds, for example: %s" % (col, ", ".join(list(dict.fromkeys(
@@ -186,10 +288,18 @@ def main():
     unseen = sum(n in HIDDEN.get(name, ()) for n, _ in body)
     if unseen:
         print("CAREFUL: %d of these rows are hidden in Excel, and are included here" % unseen)
+    alike = {}
+    for key in groups if args.by else ():
+        alike.setdefault(" ".join(key.lower().split()), []).append(key)
+    alike = [v for v in alike.values() if len(v) > 1]
+    if alike:
+        print("CAREFUL: some groups differ only in capitals or spaces: %s" % "; ".join(" / ".join(v[:4]) for v in alike[:5]))
+    if "(empty)" in groups and len(groups) > 1:
+        print("CAREFUL: %d rows have no %s. If the sheet writes it only once per block, the other groups are too low" % (len(groups["(empty)"]), args.by))
     if totals:
         print("left out: %d total or subtotal rows" % totals)
     if args.sum:
-        signs = sorted({currency(get(r, args.sum)) for _, r in body if number(get(r, args.sum)) is not None} - {""})
+        signs = sorted({currency(get(r, args.sum)) for _, r in body if number(read[args.sum](get(r, args.sum))) is not None} - {""})
         if len(signs) > 1:
             print("NOT ADDED UP: %s mixes currencies (%s). Take one at a time, for example --where \"%s~%s\"" % (
                 args.sum, ", ".join(signs), args.sum, signs[0]))
@@ -199,11 +309,18 @@ def main():
             if title in ("currency", "currency code", "ccy", "curr") and len(held) > 1 and (args.by or "").lower() != title:
                 print("CAREFUL: these rows have several currencies (%s). Use --by %s or a --where for one of them" % (
                     ", ".join(held[:6]), rows[at][1][at_col].strip()))
+        if read[args.sum].comma:
+            print("numbers read with a decimal comma: 1.240,50 is 1240.50")
+        elif re.fullmatch(r"(\s*[-+]?\d{1,3}(\.\d{3})?\s*,)+", ",".join(column_of(args.sum)) + ",") and any("." in c for c in column_of(args.sum)) \
+                and os.path.splitext(args.file)[1].lower() not in SHEETS:
+            print("CAREFUL: numbers such as %s may be thousands, not decimals" % next(c for c in column_of(args.sum) if "." in c))
         lines, odd, everything = [], [], []
         for key, members in groups.items():
             values = []
             for n, row in members:
-                value = number(get(row, args.sum))
+                if (n, place[args.sum]) in FILLED.get(name, ()):
+                    continue  # an amount in a merged cell counts once
+                value = number(read[args.sum](get(row, args.sum)))
                 if value is not None:
                     values.append(value)
                 elif get(row, args.sum):
@@ -226,7 +343,7 @@ def main():
     elif args.by:
         ranked = sorted(groups.items(), key=lambda kv: -len(kv[1]))
         for key, members in ranked[:most]:
-            print("%s: %d rows" % (key or "(empty)", len(members)))
+            print("%s: %d rows" % (key, len(members)))
         if len(ranked) > most:
             print("... %d more groups (raise --max)" % (len(ranked) - most))
     if cols or not (args.sum or args.by):
