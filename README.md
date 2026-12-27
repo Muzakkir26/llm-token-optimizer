@@ -142,7 +142,8 @@ the current project, and `--uninstall` to remove them. Start a new session after
   A cause that uses none of the usual words can be cut, so the note says what was done and where the full output is.
   Diffs are left alone.
 - **Data from connected apps and commands.** JSON over 3,000 characters becomes a table with every value kept. In searches,
-  lines over 2,000 characters are cut around the match.
+  lines over 2,000 characters are cut to the text around every match. If some matches do not fit, the note says how many
+  and where the full output is. If the matches cannot be found for certain, the line stays whole.
 - **Search results and file lists.** When many lines start with the same file or folder, it is written once above them.
   Nothing is removed. This also works for Claude Code's own Grep and Glob.
 

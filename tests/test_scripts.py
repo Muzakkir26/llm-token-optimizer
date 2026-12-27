@@ -2,10 +2,12 @@
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.join(os.path.dirname(HERE), "llm-token-optimizer")
@@ -459,8 +461,54 @@ class Hook(unittest.TestCase):
                         "grep -e nothing -e TARGET f", "rg --regexp=TARGET", "git grep -n 'none\\|TARGET'", "grep -F 'TARGET(' f",
                         "grep -nE 'none|TARGET' f", "cd x && rg -- TARGET"):
             self.assertIn("TARGET(", self.send(self.bash(command, line))["updatedToolOutput"]["stdout"], command)
-        self.assertIn("to their start if it was not found",
-                      self.send(self.bash("rg absent", line))["updatedToolOutput"]["stdout"])
+        self.assertIsNone(self.send(self.bash("rg absent", line)), "a line whose match is not found stays whole")
+
+    def cut(self, command, line):
+        """The shortened line, the note above it, and a check that the note leads to the whole output."""
+        out = self.send(self.bash(command, line))
+        if out is None:
+            return None, None
+        note, _, text = out["updatedToolOutput"]["stdout"].partition("\n")
+        with open(re.search(r"Full output: (.+)\]$", note).group(1), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), line)
+        return text, note
+
+    def test_every_match_on_a_long_line_is_shown(self):
+        gap = "x" * 4000
+        for command, words, start in (
+                ("rg 'FIRST|SECOND' bundle.min.js", ("FIRST", "SECOND"), "bundle.min.js:1:"),
+                ("rg -e FIRST -e SECOND -e THIRD b.js", ("FIRST", "SECOND", "THIRD"), "b.js:1:"),
+                ("grep -n 'FIRST\\|SECOND' b.js", ("FIRST", "SECOND"), "1:"),
+                ("rg -in first", ("FIRST", "First", "first"), "b.js:1:"),
+                ("grep -Fn 'a.b(' b.js", ("a.b(1", "a.b(2"), "b.js:1:"),
+                ("rg WORD", ("WORD1", "WORD2", "WORD3"), "my folder/b.js:1:"),
+                ("rg WORD", ("WORD1", "WORD2"), "C:\\my work\\b.js:1:"),
+                ("rg FIRST a.js | grep SECOND", ("FIRST", "SECOND"), "a.js:1:"),
+                ("grep '\\<WORD' b.js", ("WORD1", "WORD2"), "b.js:1:")):
+            for line in (start + gap + " " + (gap + " ").join(words) + gap, start + (gap + " ").join(words)):
+                text, note = self.cut(command, line)
+                self.assertTrue(text.startswith(start), text[:80])
+                self.assertTrue(all(w in text for w in words), command)
+                self.assertIn("%d matches in this line]" % len(words), text)
+                self.assertIn("every match is shown", note)
+                self.assertLess(len(text), 2500)
+
+    def test_matches_close_together_share_one_window(self):
+        text, _ = self.cut("rg WORD", "b.js:1:" + "x" * 4000 + "WORD1" + "-" * 100 + "WORD2" + "y" * 4000)
+        self.assertEqual((text.count("WORD1"), text.count("WORD2"), text.count("...")), (1, 1, 2))
+
+    def test_matches_that_do_not_fit_are_counted(self):
+        text, note = self.cut("rg WORD", "b.js:1:" + ("WORD" + "x" * 1000) * 40)
+        shown = text.count("WORD")
+        self.assertGreater(shown, 3)
+        self.assertIn("40 matches in this line, %d NOT shown" % (40 - shown), text)
+        self.assertIn("%d matches are NOT shown" % (40 - shown), note)
+
+    def test_unclear_searches_leave_long_lines_whole(self):
+        line = "b.js:1:" + "x" * 4000 + " WORD " + "y" * 4000
+        for command in ("rg '(?P<x' b.js", "rg 'WORD.*' b.js", "grep -f words.txt b.js", "grep '[[:upper:]]' b.js", "rg -v absent b.js",
+                        "rg 'unclosed b.js", "rg 'z*' b.js", "rg WORD b.js; grep -f words.txt c.js"):
+            self.assertIsNone(self.send(self.bash(command, line)), command)
 
     def test_only_the_first_search_of_a_command_counts(self):
         line = "a.min.js:1:SECOND" + "x" * 4000 + "FIRST" + "y" * 4000
@@ -524,6 +572,36 @@ class Hook(unittest.TestCase):
         self.assertEqual(out["content"].split("\n")[1:3], ["C:\\work\\project\\source\\folder\\file.ts:", "  0:x"])
         for same in ({"filenames": names[:3]}, {"filenames": []}, {"mode": "count", "content": ""}, "text", None):
             self.assertIsNone(tool("Grep", same))
+
+    def test_session_rules(self):
+        def start(source):
+            return self.send({"hook_event_name": "SessionStart", "source": source, "cwd": self.home})["additionalContext"]
+        rules = start("startup")
+        self.assertEqual((start("clear"), start("compact")), (rules, rules))
+        self.assertLessEqual(ct.count_tokens(rules), 150)
+        self.assertIn("Keep every test, check, warning and caveat", rules)
+        self.assertNotIn("skim.py", rules, "no document help without documents")
+        with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as fh:
+            skill = fh.read()
+        for line in rules.split("\n")[1:]:
+            self.assertNotIn(line.lstrip("- "), skill, "the skill file does not repeat the session rules")
+        open(os.path.join(self.home, "a.docx"), "w").close()
+        self.assertIn("skim.py", start("compact"))
+        self.assertNotIn("table.py", start("startup"))
+        open(os.path.join(self.home, "b.xlsx"), "w").close()
+        self.assertIn("table.py", start("startup"))
+
+    def test_outline_work_is_skipped_when_it_cannot_help(self):
+        code = ("import sys, json; sys.path.insert(0, %r); import hook\n"
+                "def no(*a): raise SystemExit('worked for nothing')\n"
+                "assert hook.counter.get_encoder() is None\n" % SCRIPTS)
+        small = os.path.join(self.home, "small.py")
+        with open(small, "w") as fh:
+            fh.write("x = 1\n" * 800)
+        check = code + "hook.skim.load = no\nassert hook.outline_for({}, %r, '') is None" % small
+        self.assertEqual(subprocess.run([sys.executable, "-c", check], env=self.env, capture_output=True, text=True).stderr, "")
+        again = code + "assert hook.outline_for({}, %r, '')\nhook.skim.outline = no\nassert hook.outline_for({}, %r, '') is None" % (self.big, self.big)
+        self.assertEqual(subprocess.run([sys.executable, "-c", again], env=self.env, capture_output=True, text=True).stderr, "")
 
     def test_medium_files_are_shown_in_full(self):
         with open(self.big) as fh:
@@ -705,6 +783,53 @@ class Documents(unittest.TestCase):
         section = self.skim("report.docx", "--show", "budget")
         self.assertIn("Book by 5 May", section)
         self.assertNotIn("lease", section)
+
+    def word(self, parts, links="", sections="", settings=""):
+        """The text of a small Word file. parts is {file name: text}, sections the sectPr elements of the body."""
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.docx")
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("word/document.xml", "<w:document %s><w:body><w:p><w:r><w:t>Body clause only.</w:t></w:r></w:p>%s</w:body></w:document>" % (w, sections))
+                z.writestr("word/_rels/document.xml.rels", links if "<" in links else "<Relationships>%s</Relationships>" % "".join(
+                    '<Relationship Id="%s" Type="x/%s" Target="%s.xml"/>' % (n, n.rstrip("0123456789"), n) for n in links.split()))
+                z.writestr("word/settings.xml", "<w:settings %s>%s</w:settings>" % (w, settings))
+                for name, text in parts.items():
+                    z.writestr("word/%s.xml" % name, text if text[:1] == "<" else "<w:hdr %s><w:p><w:r><w:t>%s</w:t></w:r></w:p></w:hdr>" % (w, text))
+            res = run("skim.py", path, "--lines", "1-99")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return res.stdout
+
+    @staticmethod
+    def section(*refs, more=""):
+        return "<w:sectPr>%s%s</w:sectPr>" % ("".join('<w:%sReference w:type="%s" r:id="%s"/>' % (n.rstrip("0123456789"), kind, n) for kind, n in refs), more)
+
+    def test_word_headers_and_footers(self):
+        out = self.word({"header1": "CONFIDENTIAL - Effective date 1 January 2026", "footer1": "Page 1 - Contract ID ABC123"},
+                        "header1 footer1", self.section(("default", "header1"), ("default", "footer1")))
+        self.assertIn("Body clause only.", out)
+        self.assertIn("# Headers and footers", out)
+        self.assertIn("- [Header] CONFIDENTIAL - Effective date 1 January 2026", out)
+        self.assertIn("- [Footer] Page 1 - Contract ID ABC123", out)
+
+    def test_word_headers_of_first_and_even_pages_and_sections(self):
+        parts = {"header1": "Same", "header2": "Cover", "header3": "Even", "header4": "Same", "header5": "Annex"}
+        first = self.section(("default", "header1"), ("first", "header2"), ("even", "header3"), more="<w:titlePg/>")
+        second = self.section(("default", "header4"), ("first", "header5"))
+        out = self.word(parts, " ".join(parts), "<w:p><w:pPr>%s</w:pPr></w:p>%s" % (first, second), "<w:evenAndOddHeaders/>")
+        self.assertIn("[Header in section 1, Header in section 2] Same", out)
+        self.assertEqual(out.count("Same"), 1)
+        self.assertIn("[Header of the first page in section 1] Cover", out)
+        self.assertIn("[Header of even pages in section 1] Even", out)
+        self.assertIn("[Header of the first page (switched off in Word) in section 2] Annex", out)
+
+    def test_word_with_damaged_headers_is_still_read(self):
+        ref = self.section(("default", "header1"))
+        self.assertIn("[Header] Only here", self.word({"header1": "Only here"}, "<broken", ref))
+        self.assertIn("[Header] Only here", self.word({"header1": "Only here"}, "", ref))
+        for out in (self.word({"header1": "<broken"}, "header1", ref), self.word({}, "header1", ref), self.word({}), self.word({"header1": " "}, "header1", ref)):
+            self.assertIn("Body clause only.", out)
+            self.assertNotIn("Headers", out)
 
     def test_excel(self):
         out = self.skim("orders.xlsx")

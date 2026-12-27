@@ -33,13 +33,17 @@ import shlex
 import shutil
 import sys
 import time
+from itertools import islice
 
 sys.dont_write_bytecode = True
 from compress import compress_log  # noqa: E402
+import count_tokens as counter  # noqa: E402
 from count_tokens import count_tokens, is_dense  # noqa: E402
 from documents import DOCUMENTS, SHEETS  # noqa: E402
 import skim  # noqa: E402
 import tidy  # noqa: E402
+
+counter._encoder_tried = True  # the estimate is enough here, and tiktoken may try to download a file on every call
 
 RULES = """Working rules for this session, to save tokens without losing quality:
 - Do independent steps in one turn: combine shell commands and send tool calls together.
@@ -75,14 +79,21 @@ def private_dir(path):
     return path
 
 
-def first_time(event, path):
-    """True once per file version, per session and per sub-agent."""
+def marker(event, path):
+    """The empty file that records an outline: one per file version, per session and per sub-agent."""
     who = "%s|%s" % (event.get("session_id", ""), event.get("agent_id", ""))
     what = "%s|%s" % (os.path.normcase(os.path.realpath(path)), os.stat(path).st_mtime_ns)
     folder = private_dir(os.path.join(CACHE, "seen", hashlib.sha256(who.encode()).hexdigest()[:16]))
+    return os.path.join(folder, hashlib.sha256(what.encode()).hexdigest()[:24])
+
+
+def was_shown(event, path):
+    return os.path.exists(marker(event, path))
+
+
+def first_time(event, path):
     try:
-        os.close(os.open(os.path.join(folder, hashlib.sha256(what.encode()).hexdigest()[:24]),
-                         os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        os.close(os.open(marker(event, path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         return True
     except FileExistsError:
         return False
@@ -103,8 +114,14 @@ def outline_for(event, path, how):
     ext = os.path.splitext(path)[1].lower()
     if ext in SKIP_EXTS or not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
         return None
+    # The cheap checks come first. A token is never less than one byte, and most files are too short.
+    least_lines, least_tokens = limit("LLM_TOKEN_OPTIMIZER_LINES", 200), limit("LLM_TOKEN_OPTIMIZER_TOKENS", 6000)
+    if ext not in DOCUMENTS and os.path.getsize(path) < least_tokens:
+        return None
     text = skim.load(path)
     lines, tokens = text.count("\n") + 1, count_tokens(text, is_dense(path))
+    if lines <= least_lines or tokens < least_tokens or was_shown(event, path):
+        return None
     summary, items = skim.outline(text, ext, 60)
     shown, omitted = skim.fit(items, 60, summary.startswith("headings:"))
     while len(shown) > 1 and sum(len(skim.clip(t, 140)) + 2 * d + 12 for d, _, t in shown) > 7500:
@@ -112,7 +129,7 @@ def outline_for(event, path, how):
     body = "\n".join("%s%s %s" % ("  " * d, w, skim.clip(t, 140)) for d, w, t in shown)
     # A whole read must cost clearly more than the outline, or this saves nothing. An outline costs an extra turn, and
     # for shorter files Claude mostly went on to read the whole file anyway.
-    if lines <= limit("LLM_TOKEN_OPTIMIZER_LINES", 200) or tokens < 3 * count_tokens(body, True) or tokens < limit("LLM_TOKEN_OPTIMIZER_TOKENS", 6000):
+    if tokens < 3 * count_tokens(body, True):
         return None
     if not first_time(event, path):
         return None
@@ -296,32 +313,86 @@ def search_pattern(command):
 
 # The file name and line number in front of a search result. A name with spaces needs a line number or a
 # folder and an ending, or code such as `var a = {b:` would look like one.
-PLACE = re.compile(r"(?:[^:\n]{1,200}:\d+:|[^:\s]{1,200}:(?:\d+:)?|[^:\n]{0,200}[/\\][^:\n]{0,200}\.\w{1,8}:)?")
+PLACE = re.compile(r"(?:[A-Za-z]:(?=[/\\]))?(?:[^:\n]{1,200}:\d+:|[^:\s]{1,200}:(?:\d+:)?|[^:\n]{0,200}[/\\][^:\n]{0,200}\.\w{1,8}:)?")
+
+
+def search_patterns(command):
+    """The regular expressions of every search in a command, for exact and for any case. [] if one of them is unclear."""
+    terms, at = [], 0
+    for _ in range(20):
+        m = SEARCH.search(command, at)
+        if not m:
+            break
+        options = first_command(command[m.end():])
+        at = m.end() + len(options)
+        bare = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", "''", options)  # the options without quoted text
+        if re.search(r"\s(?:-[a-df-zA-Z]*v|--invert-match\b)", bare):
+            continue  # it removes lines, so its words are not in the output
+        term = search_pattern(command[m.start():])
+        # Named classes mean something else in Python, and -f takes the words from a file.
+        if not term or "[:" in term or re.search(r"\s(?:-[a-df-zA-Z]*f|--file\b)", bare):
+            return []
+        term = re.sub(r"\\[<>]", r"\\b", term)
+        terms.append(term)
+        re.compile(term)
+    exact = "|".join(terms)
+    any_case = re.search(r"\s(?:-[a-zA-Z]*[iyS]|--ignore-case\b|--smart-case\b)", command)
+    return [re.compile(exact, f) for f in ([re.I] if any_case else [0, re.I])] if terms else []
+
+
+SHOWN = 3000  # characters kept of one long line
+
+
+def cut_line(line, patterns):
+    """(line with only its matches and the text around them, matches left out), or None if it is safer kept whole."""
+    start = PLACE.match(line).end()
+    spans = next(filter(None, ([m.span() for m in islice(p.finditer(line, start), 5000)] for p in patterns)), [])
+    if not spans or len(spans) == 5000 or any(b == a or b - a > 1000 for a, b in spans):
+        return None
+    windows, left_out = [], 0
+    for a, b in spans:
+        a, b = max(start, a - 200), min(len(line), b + 300)
+        if windows and a <= windows[-1][1]:
+            grown = [windows[-1][0], max(b, windows[-1][1])]
+            size = sum(y - x for x, y in windows[:-1]) + grown[1] - grown[0]
+            if size <= SHOWN:
+                windows[-1] = grown
+                continue
+        elif sum(y - x for x, y in windows) + b - a <= SHOWN:
+            windows.append([a, b])
+            continue
+        left_out += 1
+    if sum(b - a for a, b in windows) > 0.8 * len(line):
+        return None
+    text = line[:start] + ("" if windows[0][0] == start else "... ") + " ... ".join(line[a:b] for a, b in windows)
+    text += "" if windows[-1][1] == len(line) else " ..."
+    return "%s [%d characters and %d %s in this line%s]" % (
+        text, len(line), len(spans), "match" if len(spans) == 1 else "matches",
+        ", %d NOT shown" % left_out if left_out else ""), left_out
 
 
 def cut_long_lines(command, stdout):
-    """Shorten search results from minified files, which have thousands of characters on one line."""
+    """Shorten search results from minified files, which have thousands of characters on one line.
+
+    Returns (text, what was done), or None. A line stays whole if its matches cannot be found for certain."""
     if len(stdout) < 3000 or not SEARCH.search(command):
         return None
     lines = stdout.split("\n")
     if not any(len(ln) > 2000 for ln in lines):
         return None
     try:
-        term = search_pattern(command)
-        patterns = [re.compile(term), re.compile(term, re.I)] if term else []
+        patterns = search_patterns(command)
     except (ValueError, IndexError, re.error):
-        patterns = []
-    out, cut, missed = [], 0, 0
-    for ln in lines:
-        if len(ln) > 2000:
-            m = next(filter(None, (p.search(ln) for p in patterns)), None)
-            at = max(0, m.start() - 200) if m else 0
-            missed += not m
-            where = PLACE.match(ln).group(0) if at else ""
-            ln, cut = "%s%s%s ... [%d characters in this line]" % (where, "... " if at else "", ln[at:at + 600], len(ln)), cut + 1
-        out.append(ln)
-    where = "around the first match" + (", or to their start if it was not found" if missed else "")
-    return "[llm-token-optimizer: %d very long lines cut %s. Use grep -o for more of one]\n%s" % (cut, where, "\n".join(out))
+        return None
+    cut = left_out = 0
+    for i, line in enumerate(lines):
+        short = cut_line(line, patterns) if len(line) > 2000 and patterns else None
+        if short:
+            lines[i], cut, left_out = short[0], cut + 1, left_out + short[1]
+    if not cut:
+        return None
+    return "\n".join(lines), "%d very long lines cut to the text around their matches%s" % (
+        cut, ". %d matches are NOT shown" % left_out if left_out else ", and every match is shown")
 
 
 LISTING = re.compile(r"(?:^|[;&|(]\s*)(?:find|fd|fdfind|git\s+ls-files|(?:rg|ag|[ef]?grep|git\s+grep)\b[^|;&]*\s(?:-[a-zA-Z]*l|--files))\b", re.M)
@@ -410,6 +481,16 @@ def after_app(event):
     return {"hookEventName": "PostToolUse", "updatedToolOutput": out} if changed else None
 
 
+def save_output(event, text):
+    name = hashlib.sha256((text + str(event.get("tool_use_id"))).encode("utf-8", "replace")).hexdigest()[:12]
+    path = os.path.join(private_dir(os.path.join(CACHE, "output")), "%s.log" % name)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "w",
+                   encoding="utf-8", errors="replace") as fh:
+        fh.write(text)
+    clean_up()
+    return path
+
+
 def after_bash(event):
     response = event.get("tool_response")
     if not isinstance(response, dict) or response.get("isImage") or not isinstance(response.get("stdout"), str):
@@ -431,7 +512,10 @@ def after_bash(event):
         new["stdout"] = swapped
         return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
     lighter = None if tidy.PRINTS_FILE.search(command) else tidy.shorter(stdout)
-    lighter = TABLE_NOTE + lighter if lighter else cut_long_lines(command, stdout)
+    lighter = TABLE_NOTE + lighter if lighter else None
+    cut = None if lighter else cut_long_lines(command, stdout)
+    if cut:
+        lighter = "[llm-token-optimizer: %s. Full output: %s]\n%s" % (cut[1], path or save_output(event, stdout), cut[0])
     if not path and (SEARCH.search(command) or LISTING.search(command)):
         lighter = group_paths(lighter or stdout, bool(LISTING.search(command))) or lighter
     # Claude Code shows only a preview of output it has saved, so do not send more than that costs.
@@ -443,12 +527,7 @@ def after_bash(event):
         return None
     short, done = shrunk
     if not path:
-        name = hashlib.sha256((stdout + str(event.get("tool_use_id"))).encode("utf-8", "replace")).hexdigest()[:12]
-        path = os.path.join(private_dir(os.path.join(CACHE, "output")), "%s.log" % name)
-        with os.fdopen(os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "w",
-                       encoding="utf-8", errors="replace") as fh:
-            fh.write(stdout)
-        clean_up()
+        path = save_output(event, stdout)
     note = ("[llm-token-optimizer: %d lines shortened to %d. %s. Full output: %s]\n"
             % (stdout.count("\n") + 1, short.count("\n") + 1, done, path))
     new["stdout"] = note + short

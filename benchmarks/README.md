@@ -81,6 +81,13 @@ only added a turn. For files over 6,000 tokens that happened in 1 of 21. These r
 - **"Write docs from code"** (`overview`), an older task that needs most of a 4,600-token file. On Haiku the old limit cost 12% more
   than no skill and the new one 4% less. On Sonnet no outline was shown and the costs are within the usual spread.
 
+## Length of the session rules
+
+`rules-length.csv` holds 146 runs. A review suggested shortening the rules the hook adds at the start of a session. A version with 93
+instead of 145 tokens was tried on eight tasks. It cost more on Haiku, +10% (95% interval +5% to +16%), because the answers got
+longer, and made no clear difference on Sonnet, +2% (-7% to +8%, five of the tasks). All answers were correct on both sides, so
+the rules stayed as they were.
+
 ## Run it again
 
 It uses your Claude account: the original 60 runs cost $4.39. `BUDGET` in `bench.py` stops new runs at $13.50.

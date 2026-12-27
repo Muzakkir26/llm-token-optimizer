@@ -171,7 +171,57 @@ def read_docx(path):
                 rows.append("- [%s] %s%s" % (attr(note, "id"), who + ": " if who else "", text))
         if rows:
             out += ["# %s\n" % title] + rows
+    rows = running_text(pack, main, root)
+    if rows:
+        out += ["# Headers and footers\n"] + rows
     return "\n".join(out)
+
+
+def running_text(pack, main, root):
+    """The headers and footers of a Word file, each different text once, with where it is used."""
+    try:
+        links = pack.links(main)
+    except DocumentError:
+        links = {}
+    sections = [n for n in root.iter() if local(n) == "sectPr"]
+    settings, found = None, {}
+    try:
+        settings = pack.xml("word/settings.xml")
+    except DocumentError:
+        pass
+
+    def is_on(parent, name):
+        node = child(parent, name) if parent is not None else None
+        return node is not None and (attr(node, "val") or "1").lower() not in ("0", "false", "off")
+
+    def add(part, label):
+        try:
+            tree = pack.xml(part)
+        except DocumentError:
+            return
+        text = " ".join(run_text(tree).split()) if tree is not None else ""
+        if text and label not in found.setdefault((label.split()[0], text), []):
+            found[label.split()[0], text].append(label)
+
+    used = set()
+    for number, section in enumerate(sections, 1):
+        for ref in section:
+            kind = {"headerReference": "Header", "footerReference": "Footer"}.get(local(ref))
+            part = links.get(attr(ref, "id"), ("", ""))[1]
+            if not kind or part not in pack.names:
+                continue
+            used.add(part)
+            pages = attr(ref, "type") or "default"
+            label = kind + {"first": " of the first page", "even": " of even pages"}.get(pages, "")
+            if (pages == "first" and not is_on(section, "titlePg")) or (pages == "even" and not is_on(settings, "evenAndOddHeaders")):
+                label += " (switched off in Word)"
+            add(part, label + (" in section %d" % number if len(sections) > 1 else ""))
+    if not used:  # the links are missing or damaged
+        for part in sorted(pack.names):
+            m = re.fullmatch(r"word/(header|footer)\d*\.xml", part)
+            if m:
+                add(part, m.group(1).capitalize())
+    return ["- [%s] %s" % (", ".join(labels), text) for (_, text), labels in found.items()]
 
 
 # ---------- PowerPoint ----------
