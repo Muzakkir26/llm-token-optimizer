@@ -1,0 +1,5 @@
+target-version = "py39"
+extend-exclude = ["benchmarks"]
+
+[lint]
+select = ["E9", "F"]

@@ -1,0 +1,14 @@
+name: Idea
+description: Something that could save more tokens
+labels: [enhancement]
+body:
+  - type: textarea
+    id: waste
+    attributes:
+      label: Where are tokens wasted?
+      description: The command or file type, and about how long its output is. Output of audit.py helps.
+    validations: {required: true}
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should happen instead?
