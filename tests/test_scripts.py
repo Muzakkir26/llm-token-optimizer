@@ -114,6 +114,11 @@ class Compress(unittest.TestCase):
         self.assertEqual(level2("We meet Monday.\n\n--\nElena Ortiz\nVP Operations\ne@example.com"),
                          "We meet Monday.\nElena Ortiz\nVP Operations\ne@example.com")
 
+    def test_text_with_null_characters_stays(self):
+        for same in ("a \0404\0 b", "see `x` \0000\0 here", "I hope this helps. `\0000\0`"):
+            self.assertEqual(level2(same), same)
+        self.assertEqual(self.code(".css", "a { b: '\0404\0' }  /* x */"), "a { b: '\0404\0' }  /* x */")
+
     def test_contact_details_stay(self):
         out = level2("We meet Monday.\n\nThanks,\nElena Ortiz\nVP Operations\n+1 555-0199\nelena@example.com\n")
         self.assertEqual(out, "We meet Monday.\nElena Ortiz\nVP Operations\n+1 555-0199\nelena@example.com")
@@ -239,6 +244,13 @@ class Skim(unittest.TestCase):
                  "@retry\nasync def fetch():\n    pass\n\n"
                  "@dataclass\n@final\nclass Order(Base):\n    @property\n    def total(self):\n        return 1\n\n"
                  "    def plain(self):\n        return 2\n")
+
+    def test_no_warnings_about_the_file_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.py")
+            with open(path, "w") as fh:
+                fh.write("def f():\n    return '\\d'\n")
+            self.assertEqual(run("skim.py", path).stderr, "")
 
     def test_decorated_function(self):
         self.assertIn("\nL3-5  def compute(x)\n", self.skim("a.py", self.DECORATED))

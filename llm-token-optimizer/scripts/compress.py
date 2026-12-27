@@ -792,6 +792,8 @@ def compress(text, level=2, ext="", ratio=0.5):
     notes = []
     if ext == ".log":
         return compress_log(text, level, notes), notes
+    if "\0" in text:  # not real text, and the placeholders of Vault use this character
+        return text, ["looks like binary data: left unchanged"]
     if ext in SHEETS:
         ext = ".csv"
     if ext in DATA_EXTS - HASH_COMMENTS - {".ini", ".log"} or ext in CODE:

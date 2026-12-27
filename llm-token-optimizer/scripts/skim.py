@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import warnings
 
 sys.dont_write_bytecode = True
 from documents import DOCUMENTS, SHEETS, DocumentError  # noqa: E402
@@ -44,7 +45,9 @@ def span(start, end=None):
 # ---------- code: each item is (depth, "Lx-y", text) ----------
 
 def outline_python(text):
-    tree = ast.parse(text)
+    with warnings.catch_warnings():  # about odd escapes in the file, not about this script
+        warnings.simplefilter("ignore")
+        tree = ast.parse(text)
     imports = sum(isinstance(n, (ast.Import, ast.ImportFrom)) for n in ast.walk(tree))
     items = []
 
