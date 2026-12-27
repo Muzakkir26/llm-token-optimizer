@@ -333,16 +333,23 @@ def compress_data(text, ext):
 # ---------- logs and command output ----------
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|[^\n]\x08")
-SERIOUS = (r"error|exception|fail|fatal|critical|panic|traceback|killed|abort|assert|segfault|crash|out of memory|\boom\b|"
+SERIOUS = (r"segmentation (?:fault|violation)|core dumped|access violation|bus error|illegal instruction|double free|unhandled|"
+           r"uncaught|\bSIG(?:SEGV|ABRT|BUS|ILL|KILL|FPE)\b|error|exception|fail|fatal|critical|panic|traceback|killed|abort|assert|segfault|crash|out of memory|\boom\b|"
            r"caused? ?by|\bcause:|^E\s|\b(?:ENOENT|EACCES|EPERM|EEXIST|EADDRINUSE|ECONN[A-Z]+|ETIMEDOUT|EPIPE|ENOSPC|ENOMEM|"
            r"ENOTFOUND|EHOSTUNREACH|ERESOLVE|EMFILE|ELIFECYCLE)\b|\bHTTP\S*\s+5\d\d\b|\bstatus(?:[ _]?code)?[\"']?[=:\s]+5\d\d\b|"
            r"\"\s5\d\d\b|\bexit(?:ed)?(?: with)?(?: code| status)?[=:\s]+[1-9]")
 SERIOUS_LINE = re.compile(SERIOUS, re.I)
 TROUBLE = re.compile(SERIOUS + r"|warn|denied|refused|rejected|timed? ?out|cannot|can't|could not|unable|not found|no such|"
                      r"missing|invalid|undefined|unexpected|unresolved|unreachable|mismatch|conflict|corrupt|violat|deprecat|"
+                     r"\bnot (?:met|set|satisfied|installed|applied|executed|supported|allowed|permitted|ready|run|defined|configured|"
+                     r"available|enough)\b|\b(?:did|does|do|was|were|has|have)(?: not|n't) (?:be |been )?(?:run|start|complet|finish|match|"
+                     r"exist|meet|met|respond|compile|load|pass|support|build|execut|appl|set|install)|"
+                     r"\b(?:below|under|over|above|exceed\w*)\b.{0,40}\b(?:threshold|minimum|maximum|limit|quota|budget|required)\b|"
+                     r"vulnerab|\bCVE-\d|insecure|\bunmet\b|incompatible|unsupported|unsatisf|roll(?:ed|ing) back|\bin use\b|"
+                     r"\bis required\b|\brequires a peer|\bno tests? (?:ran|found|were)|\b0 tests? ran|pending migration|"
                      r"skipp|\bexpected\b|\bactual\b|(?:\bHTTP\S*\s+|\bstatus(?:[ _]?code)?[\"']?[=:\s]+|\"\s)"
                      r"(?:401|403|404|408|409|422|429)\b", re.I)
-FATAL = re.compile(r"fatal|panic|\boom\b|out of memory|killed|segfault", re.I)
+FATAL = re.compile(r"fatal|panic|\boom\b|out of memory|killed|segfault|segmentation (?:fault|violation)|core dumped|access violation|SIGSEGV", re.I)
 # Lines of a stack trace: Python, Java, JavaScript, C#, Rust and Go.
 FRAME = re.compile(r"\s*File \"|\s+at \S|\s*\d+: +0x|\s*\.\.\. \d+ more|\s+\S+\.\w+:\d+|\s*-->? \S+:\d+|\s*\d* \| |\s*[\^~]{2,}")
 STAMP = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?|\b\d\d:\d\d:\d\d(?:[.,]\d+)?\b")

@@ -24,6 +24,7 @@ LLM_TOKEN_OPTIMIZER_TOKENS (default 6000) set how long a file must be to get an 
 LLM_TOKEN_OPTIMIZER_CHARS (default 8000) how long command output must be to get shortened.
 """
 import argparse
+import faulthandler
 import glob
 import hashlib
 import json
@@ -31,8 +32,10 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
+import warnings
 from itertools import islice
 
 sys.dont_write_bytecode = True
@@ -268,8 +271,29 @@ def first_command(text):
     return text
 
 
+TOKEN = re.compile(r"\\.|\[\^?\]?(?:\[:\w+:\]|\\.|[^\]\\])*\]|\(\?(?:[:=!]|<[=!])?|.", re.S)
+
+
+def same_in_python(term, posix):
+    """Whether Python surely finds the same places as grep (posix) or rg, ag and grep -P (not posix)."""
+    tokens = TOKEN.findall(term)
+    for n, token in enumerate(tokens):
+        after = tokens[n + 1] if n + 1 < len(tokens) else ""
+        if token[0] == "\\":
+            if token[1:].isalnum() and token[1:] not in ("wWsSbB" if posix else "wWsSbBdDt") or posix and token[1:] in "'`\\":
+                return False  # back references, and letters that mean something else
+        elif token[0] == "[":
+            if len(token) == 1 or re.search(r"\[|&&|~~|--", token[1:]) or re.search(r"\\" if posix else r"\\[^\WwWsSdDtnr]", token):
+                return False  # named classes and set operations
+        elif token in ("(?", "^", "\n") or (token == "+" and n and tokens[n - 1] in ("*", "+", "?", "}")):
+            return False
+        elif token == "$" and after not in ("", "|", ")", "\\|", "\\)"):
+            return False  # most likely a shell variable, whose value is not known here
+    return True
+
+
 def search_pattern(command):
-    """What a grep, rg or ag command looks for, as a regular expression. None if unclear."""
+    """What a grep, rg or ag command looks for, as a regular expression. None or ValueError if unclear."""
     m = SEARCH.search(command)
     tool = m.group(1)
     grep = "grep" in tool
@@ -290,9 +314,13 @@ def search_pattern(command):
                 i += not given
             elif not given and long_value.match(name):
                 i += 1
+            if name in ("--file", "--replace", "--multiline"):
+                raise ValueError(name)
             flags += {"--fixed-strings": "F", "--literal": "F", "--extended-regexp": "E", "--perl-regexp": "P"}.get(name, "")
         elif len(word) > 1 and word[0] == "-":
             for n, letter in enumerate(word[1:], 2):
+                if letter in ("f" if grep else "frUQ" if tool == "rg" else "Q"):
+                    raise ValueError(letter)  # words from a file, changed output, or a mode not handled here
                 if letter in takes_value:
                     value, i = (word[n:], i) if word[n:] else (words[i], i + 1)
                     if letter == "e":
@@ -304,8 +332,16 @@ def search_pattern(command):
     terms = found or plain[:1]
     if not terms:
         return None
+    if any(re.search(r"\$[\w{('\"]|`", t) and "'%s'" % t not in command for t in terms):
+        raise ValueError("a shell variable")
     if "F" in flags or tool == "fgrep":
+        if any("\n" in t for t in terms):
+            raise ValueError("two lines")
         return "|".join(map(re.escape, terms))
+    posix, joined = grep and "P" not in flags, "|".join(terms)
+    # Of several alternatives grep takes the longest and Python the first, which matters once one can be of any length.
+    if not all(same_in_python(t, posix) for t in terms) or (posix and "|" in joined and re.search(r"[*+{]", joined)):
+        raise ValueError("not the same in Python")
     if grep and tool != "egrep" and not re.search("[EP]", flags):  # basic syntax: \| means or, | is a plain character
         terms = [re.sub(r"\\?[|(){}+?]", lambda m: m.group()[1:] or "\\" + m.group(), t) for t in terms]
     return "|".join(terms)
@@ -317,8 +353,8 @@ PLACE = re.compile(r"(?:[A-Za-z]:(?=[/\\]))?(?:[^:\n]{1,200}:\d+:|[^:\s]{1,200}:
 
 
 def search_patterns(command):
-    """The regular expressions of every search in a command, for exact and for any case. [] if one of them is unclear."""
-    terms, at = [], 0
+    """[the regular expressions of every search in a command, the same for any case]. [] if one of them is unclear."""
+    terms, at, smart = [], 0, False  # smart: the tool may ignore case without being told to
     for _ in range(20):
         m = SEARCH.search(command, at)
         if not m:
@@ -329,25 +365,43 @@ def search_patterns(command):
         if re.search(r"\s(?:-[a-df-zA-Z]*v|--invert-match\b)", bare):
             continue  # it removes lines, so its words are not in the output
         term = search_pattern(command[m.start():])
-        # Named classes mean something else in Python, and -f takes the words from a file.
-        if not term or "[:" in term or re.search(r"\s(?:-[a-df-zA-Z]*f|--file\b)", bare):
+        if not term:
             return []
+        smart = smart or m.group(1) == "ag" or (m.group(1) == "rg" and bool(os.environ.get("RIPGREP_CONFIG_PATH")))
         term = re.sub(r"\\[<>]", r"\\b", term)
         terms.append(term)
-        re.compile(term)
-    exact = "|".join(terms)
-    any_case = re.search(r"\s(?:-[a-zA-Z]*[iyS]|--ignore-case\b|--smart-case\b)", command)
-    return [re.compile(exact, f) for f in ([re.I] if any_case else [0, re.I])] if terms else []
+    any_case = smart or re.search(r"\s(?:-[a-zA-Z]*[iyS]|--ignore-case\b|--smart-case\b)", command)
+    return [[re.compile(t, f) for t in terms] for f in ([re.I] if any_case else [0, re.I])] if terms else []
 
 
 SHOWN = 3000  # characters kept of one long line
+# Another command that prints files: its long lines are not search results.
+PRINTS = re.compile(r"(?:^|&&|[;\n(]|\bxargs\s+(?:-\S+\s+)*)\s*(?:cat|nl|head|tail|less|sed|awk|curl|wget|jq|echo\s+[\"']?\$)\b")
 
 
 def cut_line(line, patterns):
     """(line with only its matches and the text around them, matches left out), or None if it is safer kept whole."""
     start = PLACE.match(line).end()
-    spans = next(filter(None, ([m.span() for m in islice(p.finditer(line, start), 5000)] for p in patterns)), [])
-    if not spans or len(spans) == 5000 or any(b == a or b - a > 1000 for a, b in spans):
+    text = line[start:]  # without the file name, which could change what is found at the start
+    for group in patterns:
+        spans = []
+        for p in group:
+            spans += [(start + m.start(), start + m.end()) for m in islice(p.finditer(text), 5000)]
+            if any(m.start() < start < m.end() for m in islice(p.finditer(line, 0, start + 1000), 500)):
+                return None  # what looked like a file name is part of the match
+        if spans:
+            break
+    else:
+        return None
+    if len(group) > 1:  # two searches can find the same place
+        merged = []
+        for a, b in sorted(spans):
+            if merged and a < merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
+            else:
+                merged.append((a, b))
+        spans = merged
+    if len(spans) >= 5000 or any(b == a or b - a > 1000 for a, b in spans):
         return None
     windows, left_out = [], 0
     for a, b in spans:
@@ -375,15 +429,40 @@ def cut_long_lines(command, stdout):
     """Shorten search results from minified files, which have thousands of characters on one line.
 
     Returns (text, what was done), or None. A line stays whole if its matches cannot be found for certain."""
-    if len(stdout) < 3000 or not SEARCH.search(command):
+    if len(stdout) < 3000 or not SEARCH.search(command) or PRINTS.search(command):
         return None
     lines = stdout.split("\n")
     if not any(len(ln) > 2000 for ln in lines):
         return None
     try:
-        patterns = search_patterns(command)
-    except (ValueError, IndexError, re.error):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            patterns = search_patterns(command)
+            # A pattern that repeats something can take minutes. Python cannot stop one, but it can stop a process.
+            if any(re.search(r"[*+?{]", p.pattern) for group in patterns for p in group):
+                done = subprocess.run([sys.executable, os.path.abspath(__file__), "--cut"], timeout=SECONDS + 3, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, input=json.dumps([command, lines]).encode("ascii"))
+                return tuple(json.loads(done.stdout.decode("ascii"))) if done.returncode == 0 and done.stdout else None
+            return cut_lines(lines, patterns)
+    except (subprocess.SubprocessError, OSError, ValueError, IndexError, OverflowError, RecursionError, re.error):
         return None
+
+
+SECONDS = 2
+
+
+def cut_in_time():
+    """The helper process that cut_long_lines starts. It ends itself when the time is up, without output."""
+    faulthandler.dump_traceback_later(SECONDS, exit=True)
+    warnings.simplefilter("ignore")
+    command, lines = json.loads(sys.stdin.buffer.read())
+    result = cut_lines(lines, search_patterns(command))
+    faulthandler.cancel_dump_traceback_later()
+    if result:
+        print(json.dumps(result))
+
+
+def cut_lines(lines, patterns):
     cut = left_out = 0
     for i, line in enumerate(lines):
         short = cut_line(line, patterns) if len(line) > 2000 and patterns else None
@@ -391,15 +470,16 @@ def cut_long_lines(command, stdout):
             lines[i], cut, left_out = short[0], cut + 1, left_out + short[1]
     if not cut:
         return None
-    return "\n".join(lines), "%d very long lines cut to the text around their matches%s" % (
-        cut, ". %d matches are NOT shown" % left_out if left_out else ", and every match is shown")
+    return "\n".join(lines), "%d very long line%s cut to the text around the matches%s" % (
+        cut, "" if cut == 1 else "s", ". %d matches are NOT shown" % left_out if left_out else ", and every match is shown")
 
 
 LISTING = re.compile(r"(?:^|[;&|(]\s*)(?:find|fd|fdfind|git\s+ls-files|(?:rg|ag|[ef]?grep|git\s+grep)\b[^|;&]*\s(?:-[a-zA-Z]*l|--files))\b", re.M)
 GROUP_NOTE = "[llm-token-optimizer: the same lines, grouped. Indented lines belong to the file or folder above them]\n"
 DRIVE = r"(?:[A-Za-z]:(?=[/\\]))?"
-# path:12:text, path-12-text (a line around a match), or path:text
-FOUND = re.compile(r"(%s[^:\n]{1,250}?)(?::(?=\d+:)|-(?=\d+-))|(%s[^\s:]*[/\\.][^\s:]*):" % (DRIVE, DRIVE))
+# path:12:text or path:text. A line around a match is path-12-text.
+FOUND = re.compile(r"(?:(%s[^:\n]{1,250}):(?=\d+:)|(%s[^\s:]*[/\\.][^\s:]*):)" % (DRIVE, DRIVE))
+LONGER_NAME = re.compile(r"(?:\d+:)?[^\s:/\\()\"'=]*\.\w{1,8}:")  # the rest of a name that has a colon in it
 IN_FOLDER = re.compile(r"(%s[^:\n]{0,250}[/\\])[^/\\:\n]+" % DRIVE)
 
 
@@ -428,16 +508,44 @@ def runs(lines, key, header):
     return out
 
 
-def group_paths(text, listing=False):
-    """Search results or a file list with each repeated path written once, or None if that saves little."""
+def group_paths(text, listing=False, folder=None):
+    """Search results or a file list with each repeated path written once, or None if that saves little.
+
+    A line whose file name is not certain stays as it is."""
     lines = text.split("\n")
     if len(text) < 1500 or any(ln[:2] == "  " for ln in lines):  # indented lines could be taken for grouped ones
         return None
 
-    def by_file(line):
-        m = None if listing or isinstance(line, tuple) else FOUND.match(line)
+    exists = {}
+
+    def is_file(name):
+        if name not in exists:  # never look up a network path that some text happens to hold
+            exists[name] = bool(folder) and name[:2] not in ("//", "\\\\") and os.path.isfile(os.path.join(folder, name))
+        return exists[name]
+
+    def named(line):
+        """(name, end of the name, whether a line number follows), or None."""
+        m = FOUND.match(line)
         name = m and (m.group(1) or m.group(2))
-        return (name, line[m.end():]) if name and re.search(r"[/\\.]", name) else (None, line)
+        if not name or not re.search(r"[/\\.]", name):
+            return None
+        if not is_file(name):
+            colons = [c.start() for c in islice(re.finditer(":", line[:300]), 6) if c.start() >= m.end()]
+            if LONGER_NAME.match(line, m.end()) or any(is_file(line[:c]) for c in colons):
+                return None
+        return name, m.end(), bool(m.group(1))
+
+    # In path-12-text the path could itself hold -12-, as in 2024-12-31-notes.md, so only names seen before a colon count.
+    known = set() if listing else {f[0] for f in map(named, lines) if f and f[2]}
+
+    def by_file(line):
+        if listing or isinstance(line, tuple):
+            return None, line
+        found = named(line)
+        around = [d for d in re.finditer(r"-(?=\d+-)", line[:300]) if line[:d.start()] in known] if known else []
+        if around:
+            return (None, line) if len(around) > 1 or (found and found[2]) else (line[:around[0].start()], line[around[0].end():])
+        return (found[0], line[found[1]:]) if found else (None, line)
 
     def by_folder(line):
         m = None if isinstance(line, tuple) else IN_FOLDER.match(line)
@@ -456,7 +564,7 @@ def after_search(event):
     if not isinstance(response, dict):
         return None
     if isinstance(response.get("content"), str) and response["content"]:
-        new = group_paths(response["content"])
+        new = group_paths(response["content"], folder=event.get("cwd"))
         return new and {"hookEventName": "PostToolUse", "updatedToolOutput": dict(response, content=new)}
     names = response.get("filenames")
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
@@ -517,7 +625,7 @@ def after_bash(event):
     if cut:
         lighter = "[llm-token-optimizer: %s. Full output: %s]\n%s" % (cut[1], path or save_output(event, stdout), cut[0])
     if not path and (SEARCH.search(command) or LISTING.search(command)):
-        lighter = group_paths(lighter or stdout, bool(LISTING.search(command))) or lighter
+        lighter = group_paths(lighter or stdout, bool(LISTING.search(command)), event.get("cwd")) or lighter
     # Claude Code shows only a preview of output it has saved, so do not send more than that costs.
     if lighter and (not path or len(lighter) < limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000)):
         new["stdout"] = lighter
@@ -664,9 +772,12 @@ def main():
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--install", action="store_true", help="add the hook to your settings")
     group.add_argument("--uninstall", action="store_true", help="remove the hook from your settings")
+    group.add_argument("--cut", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--project", action="store_true", help="use this project's settings.local.json")
     args = ap.parse_args()
-    if args.install or args.uninstall:
+    if args.cut:
+        cut_in_time()
+    elif args.install or args.uninstall:
         settings(args.project, args.install)
     elif args.project:
         ap.error("--project needs --install or --uninstall")

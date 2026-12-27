@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -504,6 +505,49 @@ class Hook(unittest.TestCase):
         self.assertIn("40 matches in this line, %d NOT shown" % (40 - shown), text)
         self.assertIn("%d matches are NOT shown" % (40 - shown), note)
 
+    def test_patterns_that_are_not_certain_leave_the_line_whole(self):
+        line = "b.js:1:START" + "x" * 4000 + " aXa WORD " + "y" * 4000 + " bYb foo.bar " + "z" * 4000
+        for command in ("grep -nE '^START|WORD' b.js", 'grep -E "aXa|$X" b.js', "grep -E 'aXa|$X' b.js", 'grep -F -e aXa -e "$X" b.js',
+                        "grep -E \"aXa|`cat w`\" b.js", "grep -e '\\(a\\)X\\1' -e '\\(b\\)Y\\1' b.js", "rg 'WORD|[[:upper:]]Y' b.js",
+                        "grep -E 'WORD|\\d' b.js", "grep 'WORD\\|[\\d]' b.js", "rg 'WORD|[a-z&&[b]]Y' b.js", "rg '(?x) W ORD' b.js", "rg 'WORD|' b.js",
+                        "rg '' b.js", "rg 'WORD(' b.js", "rg -r new WORD b.js", "rg --replace=new WORD b.js", "rg -U WORD b.js",
+                        "rg 'WO++RD' b.js", "grep -E 'WORD|WORD.*bYb' b.js", "rg WORD b.js | grep 'WORD.*bYb'", "ag -Q 'foo.bar' b.js", "cat b.js; grep WORD c.js", "rg -l WORD | xargs cat", "grep 'WORD\nbYb' b.js"):
+            self.assertIsNone(self.send(self.bash(command, line)), command)
+
+    def test_patterns_that_are_certain_are_still_shortened(self):
+        line = "b.js:1:" + "x" * 4000 + " aXa WORD $scope a|b " + "y" * 4000 + " bYb foo.bar" + "z" * 4000 + " word end"
+        for command, words in (("rg 'WORD|foo\\.bar' b.js", ("WORD", "foo.bar")), ("rg '[A-Z]{4}|b[XY]b' b.js", ("WORD", "bYb")),
+                               ("rg '\\bword\\b' -i b.js", ("WORD", "word end")), ("grep -P 'WORD(?= )|(?<=foo)\\.bar' b.js", ("WORD", "foo.bar")),
+                               ("grep -P '(?<!z)WORD' b.js", ("WORD",)), ("rg '(?:aXa|bYb)' b.js", ("aXa", "bYb")), ("rg 'WORD|end$' b.js", ("WORD", "end")),
+                               ("grep -F '$scope' b.js", ("$scope",)), ("grep 'a|b' b.js", ("a|b",)), ("rg '[^x]Xa' b.js", ("aXa",)),
+                               ("grep -n WORD $FILE", ("WORD",)), ("rg -S word b.js", ("WORD", "word end")), ("ag word b.js", ("WORD", "word end"))):
+            text, note = self.cut(command, line)
+            self.assertIsNotNone(text, command)
+            self.assertTrue(all(w in text for w in words), command)
+            self.assertIn("every match is shown", note)
+
+    def test_slow_patterns_stop_early(self):
+        code = "function(a,b){return a.b_c+d};" * 5000
+        cases = (("rg -C1 '.*handler.*' dist", "a.js-1-" + code + "\na.js:2:handler()"), ("rg '(a+)+b' r.js", "r.js:1:" + "a" * 4000 + "!"),
+                 ("rg '(\\w+\\s?)*;;' r.js", "r.js:1:" + "abc " * 2000))
+        for command, out in cases:
+            start = time.time()
+            res = run("hook.py", stdin=json.dumps(self.bash(command, out)), env=self.env)
+            self.assertLess(time.time() - start, 6, command)
+            self.assertEqual((res.stdout, res.stderr, res.returncode), ("", "", 0), "the original stays, and no hook error is shown")
+
+    def test_a_stopped_pattern_leaves_the_hook_working(self):
+        slow = self.bash("rg '(a+)+b' r.js", "r.js:1:" + "a" * 4000 + "!")
+        self.assertIsNone(self.send(slow))
+        self.assertIsNotNone(self.cut("rg 'WO+RD' b.js", "b.js:1:" + "x" * 4000 + " WORD \u65e5\u672c " + "y" * 4000)[0])
+
+    def test_many_long_lines_are_fast(self):
+        out = "\n".join("b.js:%d:%sWORD%s" % (i, "x y " * 2000, "z w " * 2000) for i in range(60))
+        start = time.time()
+        text, _ = self.cut("rg WORD", out)
+        self.assertLess(time.time() - start, 4)
+        self.assertEqual(text.count("WORD"), 60)
+
     def test_unclear_searches_leave_long_lines_whole(self):
         line = "b.js:1:" + "x" * 4000 + " WORD " + "y" * 4000
         for command in ("rg '(?P<x' b.js", "rg 'WORD.*' b.js", "grep -f words.txt b.js", "grep '[[:upper:]]' b.js", "rg -v absent b.js",
@@ -533,6 +577,50 @@ class Hook(unittest.TestCase):
         self.assertEqual(run("hook.py", "--install", env=self.env).returncode, 0)
         with open(path + ".llm-token-optimizer.bak") as fh:
             self.assertEqual(fh.read(), '{"model": "original"}')
+
+    def test_grouping_never_changes_a_file_name(self):
+        """Every grouped result must say the same file as before."""
+        shapes = ("content/website/blog/posts/2024-%02d-05-about-x.md", "content/website/blog/posts/2024/%02d/05-about-x.md",
+                  "content/website/blog/posts/10:%02d:05-notes.md", "content/website/blog/my posts/2024-%02d-05 a b.md",
+                  "C:\\work\\website\\content\\posts\\2024-%02d-05-about-x.md", "db/migrations/versions/2023-%02d-11-1-add.sql",
+                  "content/website/blog/posts/a:%02d.b.md", "content/website/blog/posts/plain%02d.md")
+        for shape in shapes:
+            for numbered in (True, False):
+                for context in (False, True):
+                    names, lines = [], []
+                    for i in range(1, 13):
+                        name = shape % i
+                        for n in (1, 2, 9):
+                            mark = "-" if context and n == 2 else ":"
+                            names.append(name)
+                            lines.append(name + (mark + str(n) if numbered else "") + mark + "TODO fix this 3-4-5 link")
+                    out = self.send(self.bash("grep -rn TODO .", "\n".join(lines)))
+                    if out is None:
+                        continue
+                    header, seen = "", []
+                    for line in out["updatedToolOutput"]["stdout"].split("\n")[1:]:
+                        if line.startswith("  "):  # a folder ends in a slash, a file in a colon
+                            seen.append(header + line[2:])
+                        elif line.endswith(("/", "\\", ".md:", ".sql:")):
+                            header = line
+                        else:
+                            seen.append(line)
+                    self.assertEqual(len(seen), len(lines), shape)
+                    for was, now, name in zip(lines, seen, names):
+                        self.assertTrue(now.startswith(name), (was, now))
+                        self.assertEqual(now[len(name) + 1:], was[len(name) + 1:])
+        dated = "\n".join("content/website/blog/posts/2024-%02d-05-about-x.md:%d:TODO" % (i, n) for i in range(1, 13) for n in range(1, 6))
+        out = self.send(self.bash("grep -rn TODO .", dated))["updatedToolOutput"]["stdout"]
+        self.assertIn("\ncontent/website/blog/posts/2024-10-05-about-x.md:\n  1:TODO", out, "still grouped")
+
+    def test_a_name_with_a_colon_is_found_on_disk(self):
+        if os.name == "nt":
+            self.skipTest("Windows has no colons in file names")
+        os.makedirs(os.path.join(self.home, "content/website/notes"))
+        name = "content/website/notes/a: b"
+        open(os.path.join(self.home, name), "w").close()
+        out = self.send(self.bash("grep -r TODO content", "\n".join("%s:TODO %d and some more words" % (name, i) for i in range(40))))
+        self.assertNotIn("notes/a:\n", str(out))
 
     DEEP = "services/billing/src/main/java/com/northwind/billing/internal/client/"
 
@@ -602,6 +690,13 @@ class Hook(unittest.TestCase):
         self.assertEqual(subprocess.run([sys.executable, "-c", check], env=self.env, capture_output=True, text=True).stderr, "")
         again = code + "assert hook.outline_for({}, %r, '')\nhook.skim.outline = no\nassert hook.outline_for({}, %r, '') is None" % (self.big, self.big)
         self.assertEqual(subprocess.run([sys.executable, "-c", again], env=self.env, capture_output=True, text=True).stderr, "")
+
+    def test_readme_names_the_current_version(self):
+        root = os.path.dirname(HERE)
+        with open(os.path.join(root, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
+            version = json.load(fh)["version"]
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as fh:
+            self.assertEqual(re.findall(r"Current version: \*\*([\d.]+)\*\*", fh.read()), [version])
 
     def test_medium_files_are_shown_in_full(self):
         with open(self.big) as fh:
@@ -827,9 +922,33 @@ class Documents(unittest.TestCase):
         ref = self.section(("default", "header1"))
         self.assertIn("[Header] Only here", self.word({"header1": "Only here"}, "<broken", ref))
         self.assertIn("[Header] Only here", self.word({"header1": "Only here"}, "", ref))
-        for out in (self.word({"header1": "<broken"}, "header1", ref), self.word({}, "header1", ref), self.word({}), self.word({"header1": " "}, "header1", ref)):
+        for out in (self.word({}), self.word({"header1": " "}, "header1", ref)):
             self.assertIn("Body clause only.", out)
             self.assertNotIn("Headers", out)
+
+    def test_word_says_which_header_could_not_be_read(self):
+        both = self.section(("default", "header1"), ("default", "footer1"))
+        lost = "WARNING, could not be read: %s."
+        good = {"header1": "Good header", "footer1": "Good footer"}
+        for parts, links, missing, kept in (
+                (dict(good, header1="<broken"), "header1 footer1", "header", "[Footer] Good footer"),
+                (dict(good, footer1="<broken"), "header1 footer1", "footer", "[Header] Good header"),
+                ({"header1": "Good header"}, "header1 footer1", "footer", "[Header] Good header"),
+                (good, "header1", "footer", "[Header] Good header"),
+                ({}, "header1 footer1", "header", "Body clause only."),
+                ({}, "", "footer", "Body clause only.")):
+            out = self.word(parts, links, both)
+            self.assertIn(lost % missing, out)
+            self.assertIn(kept, out)
+            self.assertIn("Body clause only.", out)
+            self.assertNotIn("word/", out, "no names from inside the file")
+        self.assertIn("the list that says which header", self.word(good, "<broken", both))
+        two = "<w:p><w:pPr>%s</w:pPr></w:p>%s" % (self.section(("default", "header1")), self.section(("default", "header2"), ("first", "header3")))
+        out = self.word({"header1": "One", "header2": "<broken", "header3": "Three"}, "header1 header2 header3", two)
+        self.assertIn(lost % "header in section 2", out)
+        self.assertIn("[Header in section 1] One", out)
+        self.assertIn("Three", out)
+        self.assertNotIn("WARNING", self.word(good, "header1 footer1", both))
 
     def test_excel(self):
         out = self.skim("orders.xlsx")
@@ -995,6 +1114,34 @@ class Table(unittest.TestCase):
         res = run("table.py", os.path.join(HERE, "samples", "orders.xlsx"), "--sum", "price")
         self.assertEqual(res.returncode, 1)
         self.assertIn("customer", res.stderr)
+
+
+class LongLogs(unittest.TestCase):
+    IMPORTANT = ("Segmentation fault (core dumped)", "Coverage 61% is below the 80% threshold", "2 tests did not run", "peer dependency left-pad@1 not met",
+                 "Process ended with SIGSEGV", "0xC0000005: Access violation reading location 0x0", "Bus error", "Test Suites: 3 were not executed",
+                 "ERESOLVE could not resolve", "react-dom@18 requires a peer of react@^18 but none is installed", "unmet peer react@17",
+                 "main.c:4:1: error: expected ';'", "Unhandled promise rejection", "FATAL EXCEPTION: main", "Deployment failed, rolling back to v41",
+                 "3 high severity vulnerabilities", "CVE-2024-1234 in libfoo", "Migration 0042 was not applied", "DATABASE_URL is not set",
+                 "SECRET_KEY is required", "AssertionError: 4 != 5", "Port 8080 is already in use", "Bundle size exceeds the limit of 250 kB",
+                 "Node 14 is unsupported", "No tests found", "Lines: 71% (under the minimum of 75%)")
+
+    def test_important_lines_stay(self):
+        words = "alpha bravo carton delta engine folder garden harbor island jacket kitchen ladder market number orange pencil".split()
+
+        def filler(start):  # every line has another shape, so that only the strictest level shortens it
+            return "\n".join(" ".join(words[(i * k + k) % 16] for k in range(1, 4 + i % 7)) + " " + words[i % 16] * (i % 3 + 1) for i in range(start, start + 400))
+        for line in self.IMPORTANT:
+            log = filler(1) + "\n" + line + "\n" + filler(500)
+            short = c.compress_log(log, 3, [])
+            self.assertLess(len(short), 0.2 * len(log))
+            self.assertIn(line, short)
+            at = log.split("\n").index(line)
+            self.assertIn(log.split("\n")[at - 1], short, "the line before it")
+            self.assertIn(log.split("\n")[at + 1], short, "the line after it")
+
+    def test_ordinary_lines_are_still_cut(self):
+        for line in ("Coverage 91% of lines", "copied 14 files", "note that caching is on", "compiled over 40 modules", "using port 8080", "applied 3 migrations"):
+            self.assertIsNone(c.TROUBLE.search(line), line)
 
 
 class Tidy(unittest.TestCase):

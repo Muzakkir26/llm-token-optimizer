@@ -1,6 +1,6 @@
 ---
 name: llm-token-optimizer
-description: "Cuts input and output tokens without lowering answer quality. Has a ready-made reader for Word (.docx), Excel (.xlsx), PowerPoint (.pptx), PDF and Jupyter files: load it first for any question about one. Use it whenever the user mentions tokens, usage, limits, cost or their Claude bill, asks where their tokens went or how many tokens something is, or wants a task done cheaply, briefly or with low token use. Also use it for long files, long logs, large folders and long chats."
+description: "Cuts input and output tokens while aiming to keep answers just as good. Has a ready-made reader for Word (.docx), Excel (.xlsx), PowerPoint (.pptx), PDF and Jupyter files: load it first for any question about one. Use it whenever the user mentions tokens, usage, limits, cost or their Claude bill, asks where their tokens went or how many tokens something is, or wants a task done cheaply, briefly or with low token use. Also use it for long files, long logs, large folders and long chats."
 license: MIT
 ---
 

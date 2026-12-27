@@ -179,10 +179,12 @@ def read_docx(path):
 
 def running_text(pack, main, root):
     """The headers and footers of a Word file, each different text once, with where it is used."""
+    lost = []  # what could not be read, so that nobody takes the text for complete
     try:
         links = pack.links(main)
     except DocumentError:
         links = {}
+        lost.append("the list that says which header belongs to which page is damaged")
     sections = [n for n in root.iter() if local(n) == "sectPr"]
     settings, found = None, {}
     try:
@@ -198,30 +200,40 @@ def running_text(pack, main, root):
         try:
             tree = pack.xml(part)
         except DocumentError:
+            tree = None
+        if tree is None:
+            lost.append(label[0].lower() + label[1:])
             return
         text = " ".join(run_text(tree).split()) if tree is not None else ""
         if text and label not in found.setdefault((label.split()[0], text), []):
             found[label.split()[0], text].append(label)
 
-    used = set()
+    used, unlinked = set(), []
     for number, section in enumerate(sections, 1):
         for ref in section:
             kind = {"headerReference": "Header", "footerReference": "Footer"}.get(local(ref))
             part = links.get(attr(ref, "id"), ("", ""))[1]
-            if not kind or part not in pack.names:
+            if not kind:
                 continue
-            used.add(part)
             pages = attr(ref, "type") or "default"
             label = kind + {"first": " of the first page", "even": " of even pages"}.get(pages, "")
             if (pages == "first" and not is_on(section, "titlePg")) or (pages == "even" and not is_on(settings, "evenAndOddHeaders")):
                 label += " (switched off in Word)"
-            add(part, label + (" in section %d" % number if len(sections) > 1 else ""))
+            label += " in section %d" % number if len(sections) > 1 else ""
+            if part:
+                used.add(part)
+                add(part, label)
+            else:
+                unlinked.append(label[0].lower() + label[1:])
     if not used:  # the links are missing or damaged
         for part in sorted(pack.names):
             m = re.fullmatch(r"word/(header|footer)\d*\.xml", part)
             if m:
                 add(part, m.group(1).capitalize())
-    return ["- [%s] %s" % (", ".join(labels), text) for (_, text), labels in found.items()]
+    if used or not found:
+        lost += unlinked
+    rows = ["- [%s] %s" % (", ".join(labels), text) for (_, text), labels in found.items()]
+    return rows + ["- WARNING, could not be read: %s. The file is damaged there" % what for what in dict.fromkeys(lost)]
 
 
 # ---------- PowerPoint ----------
