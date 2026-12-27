@@ -93,7 +93,7 @@ Version 1.3 fixed errors and was checked on six log, search and app tasks: -19% 
 **Claude Code.** This installs the skill and turns on its automatic mode. It needs version 2.1.275 or later, and Python 3.9 or later.
 
 ```
-/plugin install llm-token-optimizer --marketplace Muzakkir26/llm-token-optimizer-skill
+/plugin install llm-token-optimizer --marketplace Muzakkir26/llm-token-optimizer
 ```
 
 **Claude app.** Upload `llm-token-optimizer.skill` in the Skills settings. The app has no automatic mode, so the savings above
