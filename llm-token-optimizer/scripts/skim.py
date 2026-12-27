@@ -14,9 +14,11 @@ other file it prints the size and the first and last 10 lines.
 import argparse
 import ast
 import csv
+import faulthandler
 import json
 import os
 import re
+import subprocess
 import sys
 import warnings
 
@@ -81,14 +83,17 @@ def outline_python(text):
                 # Definitions inside if/try/with blocks stay at the same depth.
                 for field in ("body", "orelse", "finalbody"):
                     visit(getattr(node, field, None) or [], depth)
-                for handler in getattr(node, "handlers", []):
-                    visit(handler.body, depth)
+                for part in getattr(node, "handlers", []) + getattr(node, "cases", []):
+                    visit(part.body, depth)
 
     visit(tree.body, 0)
     return imports, items
 
 
-MODS = r"(?:(?:export|default|declare|public|private|protected|internal|static|final|abstract|async|override|open|sealed|virtual|readonly|partial|data|inline|extern|unsafe|suspend|synchronized|native|fileprivate|mutating|get|set|operator|infix|tailrec|external|annotation|value|inner|actual|expect|strictfp|pub(?:\([^)]*\))?)\s+)*"
+MODS = (r"(?:(?:export|default|declare|public|private|protected|internal|static|final|abstract|async|override|open|sealed|"
+        r"virtual|readonly|partial|data|inline|extern|unsafe|suspend|synchronized|"
+        r"native|fileprivate|mutating|get|set|operator|infix|tailrec|external|annotation|value|inner|actual|expect|"
+        r"strictfp|pub(?:\([^)]*\))?)\s+)*")
 TYPES = r"(?:class|@?interface|enum|struct|trait|record|object|namespace|protocol|extension|impl|mod|union)"
 NOT_CALLS = r"(?!(?:if|for|while|switch|catch|return|else|do|new|throw|await|using|lock|elseif|foreach|sizeof|typeof|function|super|this|case|delete|yield|assert|goto|match|when|guard)\b)"
 
@@ -219,7 +224,9 @@ def outline_regex(text, ext):
         first, column = markers.get(i, (i, 0))
         if line[:column].strip():  # @Test fun a() on one line
             line = re.match(r"\s*", line).group() + line[column:]
-        if line.lstrip().startswith(("--",) if fam in DASHES else ("#",) if fam in HASHES else ("//", "/*") if fam[0] == "." else ("//", "*", "#", "@")) or re.match(IMPORTS.get(fam, r"(?!)"), line):
+        comment = (("--",) if fam in DASHES else ("#",) if fam in HASHES else ("//", "/*") if fam[0] == "."
+                   else ("//", "*", "#", "@"))
+        if line.lstrip().startswith(comment) or re.match(IMPORTS.get(fam, r"(?!)"), line):
             continue
         if ext in (".h", ".hpp", ".java", ".cs"):  # these hold declarations, so allow a trailing ';'
             line = re.sub(r";\s*$", "", line)
@@ -775,6 +782,8 @@ def find(target, pattern, limit):
                     texts[path] = lines
                 where = head + (" > under " + title if title and not title.startswith("L%d " % n) else "")
                 found.append((path, where, header if header != line else "", n, line, m))
+    if not found and "\\|" in pattern:  # written the way grep wants it
+        return find(target, pattern.replace("\\|", "|"), limit)
     width = 700 if len(found) <= 5 else 200
     last, shown, note, done = None, found, "", 0
     if len(found) > limit:
@@ -808,6 +817,24 @@ def find(target, pattern, limit):
         print("not searched: %s" % note)
     if not found:
         print("no match for %r. Run without --find to see the outline." % pattern)
+
+
+SECONDS = int(os.environ.get("LLM_TOKEN_OPTIMIZER_SECONDS") or 45)  # for a search with a pattern that may never end
+
+
+def may_hang(pattern):
+    """Whether a pattern could take forever: a repeated group, or three or more parts of any length."""
+    return bool(re.search(r"\)(?:[*+]|\{\d*,)", pattern)) or len(re.findall(r"(?<!\\)(?:[*+]|\{\d*,\d*\})", pattern)) > 2
+
+
+def find_in_time():
+    """Run the same search in a second process, because Python cannot stop a slow pattern but can stop a process."""
+    try:
+        done = subprocess.run([sys.executable, os.path.abspath(__file__)] + sys.argv[1:], timeout=SECONDS,
+                              env=dict(os.environ, LLM_TOKEN_OPTIMIZER_TIMED="1"))
+    except subprocess.TimeoutExpired:
+        sys.exit("skim: stopped after %d seconds. Use a simpler pattern, without repeats inside repeats such as (a+)+" % SECONDS)
+    sys.exit(done.returncode)
 
 
 def folder_map(root, limit):
@@ -855,6 +882,11 @@ def main():
         ap.error("--lines takes a range such as 40-90")
     limit = max(5, args.max or (15 if args.find else 60))
     if args.find:
+        if may_hang(args.find):
+            if not os.environ.get("LLM_TOKEN_OPTIMIZER_TIMED"):
+                return find_in_time()
+            # Ends this process even if the first one was killed and nobody is left to stop it.
+            faulthandler.dump_traceback_later(SECONDS + 2, exit=True, file=open(os.devnull, "w"))
         return find(args.file, args.find, limit)
     if os.path.isdir(args.file):
         if args.show or args.lines:

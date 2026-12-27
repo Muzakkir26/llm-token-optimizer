@@ -890,6 +890,60 @@ class Hook(unittest.TestCase):
             self.assertEqual(fh.read(), "{broken")
 
 
+class HookMore(unittest.TestCase):
+    setUp, send, read, bash = Hook.setUp, Hook.send, Hook.read, Hook.bash
+
+    def power(self, command, stdout):
+        return dict(self.bash(command, stdout), tool_name="PowerShell", cwd=self.home)
+
+    def test_powershell_output_is_shortened(self):
+        log = "\r\n".join("compiling module %d of 900 ok" % n for n in range(900))
+        out = self.send(self.power("npm run build", log))["updatedToolOutput"]
+        self.assertLess(len(out["stdout"]), 500)
+        self.assertEqual(out["stderr"], "")
+        self.assertIsNone(self.send(self.power("Get-Content build.log; npm test", log)))
+
+    def test_get_content_gets_an_outline(self):
+        with open(self.big) as fh:
+            text = fh.read().replace("\n", "\r\n")
+        for n, command in enumerate(("Get-Content big.py", "Get-Content -Raw -Path 'big.py'", 'gc "%s"' % self.big, "cat big.py -Encoding utf8")):
+            event = dict(self.power(command, text), session_id="p%d" % n)
+            self.assertIn("L1-7 def f0(x)", self.send(event)["updatedToolOutput"]["stdout"], command)
+            self.assertIsNone(self.send(event), command)
+        self.assertIsNone(self.send(dict(self.power("Get-Content big.py -Tail 900", text), session_id="t")))
+
+    def diff(self, name, lines=400):
+        return ("diff --git a/%s b/%s\nindex 1..2 100644\n--- a/%s\n+++ b/%s\n@@ -1,3 +1,400 @@\n" % ((name,) * 4)
+                + "".join('+    "dep-%d": "sha512-%d",\n' % (n, n * 7919) for n in range(lines)))
+
+    def test_lock_files_in_a_diff(self):
+        code = self.diff("src/app.js", 30)
+        text = self.diff("web/package-lock.json") + code + self.diff("yarn.lock") + "commit " + "a" * 40 + "\nAuthor: x\n\n    Message\n"
+        out = self.send(self.bash("git log -p", text))["updatedToolOutput"]["stdout"]
+        self.assertLess(len(out), len(code) + 1200)
+        for part in (code, "[401 lines of web/package-lock.json not shown]", "Full output: ", "Author: x\n\n    Message"):
+            self.assertIn(part, out)
+        with open(re.search(r"Full output: (.+?)\]\n", out).group(1), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), text)
+
+    def test_diffs_that_stay_whole(self):
+        lock = self.diff("package-lock.json")
+        self.assertIsNone(self.send(self.bash("git diff package-lock.json", lock)))
+        self.assertIsNone(self.send(self.bash("git diff", self.diff("src/app.js"))))
+        self.assertIsNone(self.send(self.bash("cat saved.patch", lock)))
+
+    def test_small_events_skip_the_slow_imports(self):
+        code = ("import sys, runpy, io, json\nsys.argv = ['hook.py']\n"
+                "sys.stdin = type('S', (), {'buffer': io.BytesIO(json.dumps(%r).encode())})\n"
+                "try: runpy.run_path(%r, run_name='__main__')\nexcept SystemExit: pass\nprint('skim' in sys.modules)")
+        for event, loaded in ((self.bash("ls", "a"), "False"), (self.read(offset=5), "False"), (self.read(), "True")):
+            res = subprocess.run([sys.executable, "-c", code % (event, os.path.join(SCRIPTS, "hook.py"))], env=self.env, capture_output=True, text=True)
+            self.assertEqual(res.stdout.strip().split("\n")[-1], loaded, res.stderr)
+
+    def test_hidden_failure_is_left_alone(self):
+        self.assertIsNone(self.send(self.bash("make | tail -900", Hook.LOG, hiddenRunFailure=True)))
+
+
 class Documents(unittest.TestCase):
     def skim(self, name, *args):
         res = run("skim.py", os.path.join(HERE, "samples", name), *args)
@@ -1431,6 +1485,105 @@ class Table(unittest.TestCase):
         self.assertIn("customer", res.stderr)
 
 
+class TableTraps(unittest.TestCase):
+    """Files whose sum is easy to get wrong without noticing."""
+    table = Table.table
+
+    def test_named_subtotals(self):
+        rows = "Region,Item,Total\nEast,a,100\nEast,b,200\nEast Total,,300\nWest,c,300\nWest Total,,300\nGrand Total,,600\n"
+        out = self.table("--sum", "Total", rows=rows)
+        self.assertIn("Total = 600 | rows 3", out)
+        self.assertIn("(East Total, West Total, Grand Total)", out)
+        self.assertIn("Total = 300 | rows 2", self.table("--sum", "Total", rows="Item,Total\na,100\nb,200\nTotal 2025,300\n"))
+        self.assertIn("Amt = 30 | rows 2", self.table("--sum", "Amt", rows="Region,Item,Amt\nEast,a,10\nEast,b,20\nEast,Total,30\n"))
+
+    def test_customer_called_total_stays(self):
+        out = self.table("--sum", "Amt", rows="Customer,Amt\nAcme,100\nTotal Energies,70\nBolt,30\n")
+        self.assertIn("Amt = 200 | rows 3", out)
+        self.assertIn("could be totals: Total Energies", out)
+
+    def test_many_named_rows_are_fast(self):
+        rows = "Customer,Amt\n" + "Total Energies,7\nAcme,5\n" * 15000
+        began = time.time()
+        self.assertIn("Amt = 180000 | rows 30000", self.table("--sum", "Amt", rows=rows))
+        self.assertLess(time.time() - began, 20)
+
+    def test_decimal_comma_with_three_places(self):
+        self.assertIn("W = 0.375 ", self.table("--sum", "W", rows="n;W\na;0,125\nb;0,250\n"))
+        self.assertIn("may be decimals", self.table("--sum", "W", rows="n;W\na;1,234\nb;2,500\n"))
+        self.assertNotIn("may be decimals", self.table("--sum", "W", rows='n,W\na,"1,234"\nb,"2,500"\n'))
+
+    def test_indian_numbers(self):
+        out = self.table("--sum", "Amt", rows='n,Amt\na,"1,00,000"\nb,"\u20b92,50,000.50"\nc,\u20b9500\n')
+        self.assertIn("Amt = 350500.50 | rows 3", out)
+        self.assertIn("Amt = 1500 | rows 2", self.table("--sum", "Amt", rows='n,Amt\na,Rs. 500\nb,"Rs 1,000"\n'))
+
+    def test_codes_are_not_numbers(self):
+        rows = "Code,V\n007,1\n7,2\n1E5,3\n100000,4\n"
+        for code, line in (("007", "2,007,1"), ("7", "3,7,2"), ("1E5", "4,1E5,3"), ("100000", "5,100000,4")):
+            out = self.table("--where", "Code=" + code, rows=rows)
+            self.assertIn("1 of 4 rows match", out)
+            self.assertIn(line, out)
+
+
+class Reading(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = lambda name: os.path.join(tmp.name, name)
+
+    def write(self, name, text):
+        with open(self.path(name), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        return self.path(name)
+
+    def test_mail_without_end_of_head(self):
+        for head in ("<head><title>x</title><style>p{}</style><body>", "<head><title>x</title>", "<head><title>x</title></head>"):
+            mail = "Subject: S\nMIME-Version: 1.0\nContent-Type: text/html\n\n<html>%s<p>The price is 500</p></html>\n" % head
+            out = run("documents.py", self.write("m.eml", mail)).stdout
+            self.assertIn("The price is 500", out, head)
+            self.assertNotIn("p{}", out)
+
+    def test_moved_text_is_given_once(self):
+        def p(kind, text):
+            return "<w:p><w:%s><w:r><w:t>%s</w:t></w:r></w:%s></w:p>" % (kind, text, kind)
+        with zipfile.ZipFile(self.path("a.docx"), "w") as z:
+            z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+                       + p("moveFrom", "Clause") + p("ins", "Middle") + p("moveTo", "Clause") + "</w:body></w:document>")
+        self.assertEqual(run("documents.py", self.path("a.docx")).stdout.split(), ["Middle", "Clause"])
+
+    def test_find_takes_the_grep_way_to_write_or(self):
+        path = self.write("a.md", "# A\nalpha\n\n# B\nbeta\n")
+        self.assertEqual(run("skim.py", path, "--find", r"alpha\|beta").stdout, run("skim.py", path, "--find", "alpha|beta").stdout)
+        self.assertIn("a|b", run("skim.py", self.write("b.txt", "a|b\na\n"), "--find", r"a\|b").stdout)
+
+    def test_find_stops_a_pattern_that_never_ends(self):
+        path = self.write("a.txt", "a" * 40 + "!\n")
+        res = run("skim.py", path, "--find", "(a+)+$", env=dict(os.environ, LLM_TOKEN_OPTIMIZER_SECONDS="1"), timeout=30)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("simpler pattern", res.stderr)
+        self.assertIn("aaa!", run("skim.py", path, "--find", "(a)+!").stdout)
+
+    def test_definitions_inside_match(self):  # before Python 3.10 the file does not parse and is matched by pattern
+        self.assertIn("def one()", run("skim.py", self.write("m.py", "match x:\n    case 1:\n        def one(): pass\n")).stdout)
+
+    def test_tidy_reads_utf16_and_reports_errors(self):
+        with open(self.path("a.json"), "wb") as fh:
+            fh.write('{"a": 1}'.encode("utf-16"))
+        self.assertEqual(run("tidy.py", self.path("a.json")).stdout.strip(), '{"a":1}')
+        res = run("tidy.py", self.path("none.json"))
+        self.assertEqual((res.returncode, "Traceback" in res.stderr), (1, False))
+
+    def test_progress_bars(self):
+        text = "\r".join("Loading %d%%" % n for n in range(100)) + "\nbar 1\rERROR: disk full\rbar 2\nend\n"
+        out = run("compress.py", "-", "--as", "log", "--level", "1", stdin=text).stdout
+        self.assertEqual(c.compress_log(text, 1, []), "Loading 99%\nERROR: disk full\nbar 2\nend")
+        self.assertIn("ERROR: disk full", out)
+
+    def test_price_by_model(self):
+        self.assertIn("$2.00 per 1M", run("count_tokens.py", "-", "--model", "sonnet", stdin="hi").stdout)
+
+
 class LongLogs(unittest.TestCase):
     IMPORTANT = ("Segmentation fault (core dumped)", "Coverage 61% is below the 80% threshold", "2 tests did not run", "peer dependency left-pad@1 not met",
                  "Process ended with SIGSEGV", "0xC0000005: Access violation reading location 0x0", "Bus error", "Test Suites: 3 were not executed",
@@ -1565,6 +1718,18 @@ class Plugin(unittest.TestCase):
             hooks = json.load(fh)["hooks"]
         self.assertEqual(set(hooks), {"SessionStart", "PreToolUse", "PostToolUse"})
         self.assertIn("llm-token-optimizer/scripts/hook.py", hooks["PreToolUse"][0]["hooks"][0]["command"])
+
+
+    def test_package_matches_the_source(self):
+        script = os.path.join(os.path.dirname(HERE), "tools", "package.py")
+        res = subprocess.run([sys.executable, script, "--check"], capture_output=True, encoding="utf-8")
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_both_ways_to_install_watch_the_same_tools(self):
+        with open(os.path.join(os.path.dirname(HERE), "hooks", "hooks.json")) as fh:
+            matcher = json.load(fh)["hooks"]["PostToolUse"][0]["matcher"]
+        with open(os.path.join(SCRIPTS, "hook.py"), encoding="utf-8") as fh:
+            self.assertIn('("PostToolUse", "%s")' % matcher, fh.read())
 
 
 class Benchmarks(unittest.TestCase):

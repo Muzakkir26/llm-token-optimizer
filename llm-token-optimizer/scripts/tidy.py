@@ -10,6 +10,7 @@ Columns with the same value in every record are named once. All other JSON only 
 its line breaks and spaces. JSON that could change in the process is printed unchanged.
 """
 import json
+import os
 import re
 import sys
 
@@ -135,7 +136,7 @@ def tidy(text):
 
 
 # Commands that print a file as it is. The exact text may be needed for an edit.
-PRINTS_FILE = re.compile(r"\b(?:cat|sed|head|tail|less|more|bat|awk|diff|tidy\.py|skim\.py)\b|\bgit\s+(?:show|diff)\b")
+PRINTS_FILE = re.compile(r"\b(?:cat|sed|head|tail|less|more|bat|awk|diff|Get-Content|gc|tidy\.py|skim\.py)\b|(?:^|[;&|(]\s*)type\s|\bgit\s+(?:show|diff)\b")
 
 
 def shorter(text, at_least=3000):
@@ -149,11 +150,12 @@ def shorter(text, at_least=3000):
 def main():
     if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
         sys.exit(__doc__.strip())
-    if sys.argv[1] == "-":
-        text = sys.stdin.buffer.read().decode("utf-8", "replace")
-    else:
-        with open(sys.argv[1], encoding="utf-8-sig") as fh:
-            text = fh.read()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
+    from count_tokens import read_text  # here, because hook.py imports this file and has to start fast
+    try:
+        text = read_text(sys.argv[1])
+    except (ValueError, OSError) as exc:
+        sys.exit("tidy: %s: %s" % (sys.argv[1], exc))
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(tidy(text) or text.rstrip("\n"))

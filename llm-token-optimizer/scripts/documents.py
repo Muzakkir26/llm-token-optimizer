@@ -147,9 +147,9 @@ SYMBOLS = {"FE": "\u2612", "FD": "\u2612", "FC": "\u2713", "FB": "\u2717", "A8":
 
 
 def run_text(node):
-    """Visible text under a node. Tracked deletions and fallback copies are skipped."""
+    """Visible text under a node. Tracked deletions, the old place of moved text and fallback copies are skipped."""
     name = local(node)
-    if name in ("del", "Fallback", "delText", "instrText", "pPr", "rPr"):
+    if name in ("del", "moveFrom", "Fallback", "delText", "instrText", "pPr", "rPr"):
         return ""
     if name == "t":
         return node.text or ""
@@ -250,7 +250,7 @@ def number_paragraphs(pack, root, styles):
     hidden = {id(p) for f in root.iter() if local(f) == "Fallback" for p in f.iter()}
     for p in root.iter():
         props = child(p, "pPr") if local(p) == "p" and id(p) not in hidden else None
-        if props is None or child(props, "rPr", "del") is not None:
+        if props is None or child(props, "rPr", "del") is not None or child(props, "rPr", "moveFrom") is not None:
             continue
         style, own = value(props, "pStyle"), child(props, "numPr")
         number, level = from_style(style)
@@ -622,7 +622,7 @@ def number_styles(pack):
         return found
     for fmt in child(root, "numFmts") if child(root, "numFmts") is not None else []:
         code = re.sub(r'"[^"]*"|\\.|\[(?!h|m|s)[^\]]*\]', "", fmt.get("formatCode", ""), flags=re.I)
-        money = re.search(r"\[\$([^\]-]+)|([$\u20ac\u00a3\u00a5])|\"\s*(EUR|USD|GBP|CHF|JPY|CNY|INR|SEK|NOK|DKK|PLN|CAD|AUD)\s*\"", fmt.get("formatCode", ""))
+        money = re.search(r"\[\$([^\]-]+)|([$\u20ac\u00a3\u00a5\u20b9])|\"\s*(EUR|USD|GBP|CHF|JPY|CNY|INR|SEK|NOK|DKK|PLN|CAD|AUD)\s*\"", fmt.get("formatCode", ""))
         custom[fmt.get("numFmtId")] = (
             "percent" if "%" in code else "hours" if re.match(r"\[(h+|m+|s+)\]", code, re.I) else
             "date" if re.search(r"[ymdhs]", code, re.I) and "general" not in code.lower() else

@@ -302,14 +302,17 @@ def read_ods(path):
 class Page(HTMLParser):
     """Turn HTML into text with Markdown headings."""
     BLOCKS = {"p", "div", "br", "tr", "ul", "ol", "table", "section", "article", "blockquote", "pre", "dd", "dt", "figcaption", "hr"}
+    UNSEEN = {"script", "style", "template", "title"}
+    HEAD = UNSEEN | {"meta", "link", "base", "noscript", "object"}  # any other tag means that the head is over
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.out, self.skip, self.link, self.lists = [], 0, None, []
+        self.out, self.skip, self.link, self.lists, self.in_head = [], 0, None, [], False
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag in ("script", "style", "head", "template"):
+        self.in_head = tag == "head" or self.in_head and tag in self.HEAD  # </head> is optional in HTML
+        if tag in self.UNSEEN:
             self.skip += 1
         elif re.fullmatch("h[1-6]", tag):
             self.out.append("\n\n%s " % ("#" * int(tag[1])))
@@ -332,7 +335,9 @@ class Page(HTMLParser):
             self.out.append("~~")
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style", "head", "template"):
+        if tag == "head":
+            self.in_head = False
+        elif tag in self.UNSEEN:
             self.skip = max(0, self.skip - 1)
         elif re.fullmatch("h[1-6]", tag) or tag == "p":
             self.out.append("\n\n")

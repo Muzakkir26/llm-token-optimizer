@@ -127,7 +127,8 @@ day-first dates and decimal commas, a contract with crossed-out amounts, and a L
 `rules-length.csv` holds 146 runs. A review suggested shortening the rules the hook adds at the start of a session. A version with 93
 instead of 145 tokens was tried on eight tasks. It cost more on Haiku, +10% (95% interval +5% to +16%), because the answers got
 longer, and made no clear difference on Sonnet, +2% (-7% to +8%, five of the tasks). All answers were correct on both sides, so
-the rules stayed as they were.
+the rules stayed as they were. The shorter version was not kept, so this comparison cannot be repeated exactly. To try your own
+wording, put it in `setups/name.md` and add `name` to `SETUPS`.
 
 ## Run it again
 

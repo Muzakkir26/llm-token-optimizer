@@ -23,8 +23,9 @@ CODE_EXTS = {
 DATA_EXTS = {".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".ini", ".log"} | SHEETS
 SKIP_DIRS = {"node_modules", "__pycache__", "venv", "dist", "build", "target"}
 
-# USD per 1M input tokens. Prices change: pass --price for a real budget.
-DEFAULT_PRICE = {"claude": 4.00, "gpt": 2.50}
+# USD per 1M input tokens, December 2026. Prices change: pass --price for a real budget.
+# "claude" is priced like opus. haiku costs more for prompts over 100,000 tokens.
+DEFAULT_PRICE = {"claude": 4.00, "opus": 4.00, "sonnet": 2.00, "haiku": 0.10, "fable": 8.00, "gpt": 2.50}
 # tiktoken is OpenAI's tokenizer and undercounts Claude by roughly 15-20%.
 CLAUDE_FACTOR = 1.2
 
@@ -52,7 +53,7 @@ def count_tokens(text, dense=False, model="claude"):
     enc = get_encoder()
     if enc is not None:
         n = len(enc.encode(text, disallowed_special=()))
-        return math.ceil(n * CLAUDE_FACTOR) if model == "claude" else n
+        return n if model == "gpt" else math.ceil(n * CLAUDE_FACTOR)
     # Scripts such as Chinese, Japanese and Korean run near 1 token per character.
     wide = sum(1 for ch in text if ord(ch) >= 0x2E80)
     return math.ceil(wide + (len(text) - wide) / (3 if dense else 4))
@@ -62,7 +63,7 @@ def method_note(model="claude"):
     if get_encoder() is None:
         return ("ESTIMATE: heuristic, ~4 chars/token for prose, ~3 for code and data "
                 "(tiktoken not available)")
-    if model == "claude":
+    if model != "gpt":
         return "ESTIMATE: tiktoken x %.1f, because tiktoken undercounts Claude" % CLAUDE_FACTOR
     return "tiktoken o200k_base (exact for GPT-4o and later models that use it)"
 
@@ -115,11 +116,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("path", help="file, folder, or - for stdin")
-    ap.add_argument("--model", choices=["gpt", "claude"], default="claude",
-                    help="model family (default: claude)")
+    ap.add_argument("--model", choices=list(DEFAULT_PRICE), default="claude",
+                    help="sets the price and how tokens are counted (default: claude)")
     ap.add_argument("--price", type=float, metavar="USD",
-                    help="price per 1M tokens (default: claude %.2f, gpt %.2f, input rate)"
-                         % (DEFAULT_PRICE["claude"], DEFAULT_PRICE["gpt"]))
+                    help="input price per 1M tokens (default: %s)" % ", ".join("%s %.2f" % p for p in DEFAULT_PRICE.items()))
     ap.add_argument("--code", action="store_true",
                     help="treat stdin as code (3 chars/token) in the heuristic")
     ap.add_argument("--top", type=int, default=30, metavar="N",
@@ -163,7 +163,7 @@ def main():
         print("tokens:     %d" % m["tokens"])
         print("cost:       %s" % cost(m["tokens"]))
     print("price:      $%.2f per 1M tokens%s"
-          % (price, "" if args.price is not None else " (default, set yours with --price)"))
+          % (price, "" if args.price is not None else " (default for %s, change it with --model or --price)" % args.model))
     print("method:     %s" % method_note(args.model))
 
 

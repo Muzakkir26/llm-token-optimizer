@@ -1,4 +1,4 @@
-"""Rebuilds the result tables in README.md from the CSV files here.
+"""Rebuilds the result tables in README.md, and the figures in CHANGELOG.md, from the CSV files here.
 
   python benchmarks/tables.py           write them into README.md
   python benchmarks/tables.py --check   fail if README.md does not match the CSV files
@@ -11,7 +11,7 @@ import sys
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-README = os.path.join(os.path.dirname(HERE), "README.md")
+README, CHANGELOG = (os.path.join(os.path.dirname(HERE), n) for n in ("README.md", "CHANGELOG.md"))
 SONNET, HAIKU = "Sonnet 5.6", "Haiku 5.5"
 
 
@@ -133,6 +133,8 @@ def latest(version, old="no skill", skip=()):
 def main():
     with open(README, encoding="utf-8") as fh:
         text = old = fh.read()
+    with open(CHANGELOG, encoding="utf-8") as fh:
+        log = old_log = fh.read()
     for name, make in (("first", first), ("documents", documents), ("chats", chats), ("new", new)):
         text, n = re.subn(r"(?s)(<!-- table: %s -->\n).*?(\n<!-- end -->)" % name, lambda m: m[1] + make() + m[2], text)
         assert n == 1, name
@@ -140,12 +142,13 @@ def main():
                                 (r"project with deep folders: ", latest("1.4"), r" against no skill"),
                                 (r"Against version 1\.3\.2 it was ", latest("1.4", "version 1.3.2"), r"\. All"),
                                 (r"medium-sized source files: ", latest("1.5", skip=("overview",)), r" against no skill")):
-        text, n = re.subn("(%s).*?(%s)" % (start, end), lambda m: m[1] + figures + m[2], text)
+        log, n = re.subn("(%s).*?(%s)" % (start, end), lambda m: m[1] + figures + m[2], log)
         assert n == 1, start
     if "--check" in sys.argv:
-        sys.exit("README.md does not match the CSV files. Run benchmarks/tables.py" if text != old else 0)
-    with open(README, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
+        sys.exit("README.md or CHANGELOG.md does not match the CSV files. Run benchmarks/tables.py" if (text, log) != (old, old_log) else 0)
+    for path, content in ((README, text), (CHANGELOG, log)):
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
 
 
 if __name__ == "__main__":

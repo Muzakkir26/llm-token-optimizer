@@ -4,7 +4,7 @@ The default is level 2.
 
 | Level | Prose | Logs and command output |
 |---|---|---|
-| 1 | Whitespace, repeated lines, code comments (directives such as `noqa` stay) | Colour codes, exact repeats |
+| 1 | Whitespace, repeated lines, code comments (directives such as `noqa` stay) | Colour codes, exact repeats, progress bars that were drawn over |
 | 2 | Adds filler, email closings, standard disclaimers. Contact details stay | Adds runs of lines that differ only in numbers. Lines that look like errors or warnings stay |
 | 3 | Keeps about half the sentences | Keeps lines that look like errors or warnings, nearby lines and stack traces, plus the start and end |
 

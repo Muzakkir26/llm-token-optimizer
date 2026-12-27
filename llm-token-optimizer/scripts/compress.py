@@ -7,7 +7,7 @@ Level 2  level 1 + filler phrases, email closings, standard legal disclaimers
 Level 3  level 2 + keep only the highest-scoring sentences (loses content)
 
 Logs and command output (.log files, or --as log) have their own levels:
-Level 1  colour codes, blank lines, exact repeats
+Level 1  colour codes, blank lines, exact repeats, progress bars that were drawn over
 Level 2  level 1 + runs of lines that differ only in numbers. Lines that look like trouble stay
 Level 3  only lines that look like trouble, the lines around them and stack traces, plus the
          start and end
@@ -15,6 +15,9 @@ Level 3  only lines that look like trouble, the lines around them and stack trac
 Quoted text, URLs, inline code, fenced code and email addresses pass through
 unchanged. Code and data files only ever get level 1, whatever level you ask for.
 Compressed code is for reading. Do not write it back over the source.
+
+A pipe hides whether the command before it failed. In Bash, start with set -o pipefail:
+  set -o pipefail; npm test 2>&1 | compress.py - --as log
 """
 import argparse
 import io
@@ -28,7 +31,7 @@ from collections import Counter
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 from documents import SHEETS  # noqa: E402
-from count_tokens import DATA_EXTS, count_tokens, method_note, read_text  # noqa: E402
+from count_tokens import DATA_EXTS, DEFAULT_PRICE, count_tokens, method_note, read_text  # noqa: E402
 
 EDIT = "\x00@\x00"  # marks where a phrase was changed, removed by tidy()
 
@@ -356,8 +359,19 @@ FRAME = re.compile(r"\s*File \"|\s+at \S|\s*\d+: +0x|\s*\.\.\. \d+ more|\s+\S+\.
 STAMP = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?|\b\d\d:\d\d:\d\d(?:[.,]\d+)?\b")
 
 
+def last_drawn(line):
+    """What is left on screen of a line that was drawn over with carriage returns, and any trouble it showed on the way."""
+    parts = [p for p in line.split("\r") if p.strip()]
+    return [p for p in parts[:-1] if TROUBLE.search(p)] + parts[-1:]
+
+
 def compress_log(text, level, notes):
-    lines = [ln.rstrip() for ln in ANSI.sub("", text).split("\n")]
+    text = ANSI.sub("", text).replace("\r\n", "\n")
+    lines = [ln.rstrip() for ln in text.split("\n")]
+    if "\r" in text:
+        drawn = sum(ln.count("\r") for ln in lines)
+        lines = [p.rstrip() for ln in lines for p in (last_drawn(ln) if "\r" in ln else [ln])]
+        notes.append("progress updates that were drawn over: up to %d hidden" % drawn)
     lines = [ln for ln in lines if ln]
 
     def key(line):
@@ -845,7 +859,7 @@ def main():
                     help="level 3: share of the prose to keep, 0-1 (default: 0.5)")
     ap.add_argument("--as", dest="ext", metavar="EXT",
                     help="treat the input as this file type, e.g. --as py for code or --as log for command output on stdin")
-    ap.add_argument("--model", choices=["gpt", "claude"], default="claude",
+    ap.add_argument("--model", choices=list(DEFAULT_PRICE), default="claude",
                     help="model family for the token counts (default: claude)")
     args = ap.parse_args()
     if not 0 < args.ratio <= 1:

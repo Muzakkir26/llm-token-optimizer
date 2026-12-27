@@ -17,6 +17,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 from count_tokens import count_tokens, method_note  # noqa: E402
 from hook import shrink_output  # noqa: E402
 
@@ -94,7 +95,7 @@ class Session:
         """Results identical to an earlier one for the same call. Returns {label: [count, tokens]}."""
         seen, out = set(), collections.OrderedDict()
         for r in self.results:
-            if r["name"] not in ("Read", "Bash", "Grep", "Glob", "WebFetch") or r["tokens"] < 50:
+            if r["name"] not in ("Read", "Bash", "PowerShell", "Grep", "Glob", "WebFetch") or r["tokens"] < 50:
                 continue
             args = {k: v for k, v in r["args"].items() if k not in ("description", "timeout")}
             key = (r["name"], json.dumps(args, sort_keys=True), r["text"])
@@ -112,7 +113,7 @@ class Session:
     def noisy(self):
         out = []
         for r in self.results:
-            if r["name"] == "Bash":
+            if r["name"] in ("Bash", "PowerShell"):
                 shrunk = shrink_output(str(r["args"].get("command", "")), r["text"])
                 short = shrunk and shrunk[0]
                 if short is not None:
@@ -156,7 +157,7 @@ def report(s, top):
         print("%8s  whole file read, %d lines: %s" % (
             format(r["tokens"], ","), r["text"].count("\n") + 1, label("Read", r["args"])))
     for r, saved in sorted(noisy, key=lambda x: -x[1])[:top]:
-        print("%8s  could be cut from this log: %s" % (format(saved, ","), label("Bash", r["args"])))
+        print("%8s  could be cut from this log: %s" % (format(saved, ","), label(r["name"], r["args"])))
     if not (repeats or reads or noisy):
         print("  nothing stood out")
     if reads or noisy:

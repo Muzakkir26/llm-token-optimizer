@@ -6,10 +6,11 @@
   Read   The first time a session opens a whole file over 200 lines, Claude gets
          an outline instead and picks a range. Asking again returns the full file.
          `cat file` in a shell command is treated the same way.
-  Bash   Long output from build, test, install and log commands is compressed.
+  Bash   (and PowerShell) Long output from build, test, install and log commands is compressed.
          The full output is saved to a file and Claude is told where.
          JSON records become a table with the same data. Very long lines in
-         search results are cut around the match.
+         search results are cut around the match. In a git diff, lock files and
+         minified files are named but not printed.
   Apps   JSON from connected apps (MCP tools) becomes a table in the same way.
 
   hook.py --install             add it to ~/.claude/settings.json
@@ -40,6 +41,48 @@ from itertools import islice
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
+
+
+def limit(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def nothing_to_do(event):
+    """Whether an event is surely too small or not meant for this hook. Most are. It is asked before the slow imports below."""
+    kind, tool = event.get("hook_event_name"), str(event.get("tool_name"))
+    args, answer = event.get("tool_input") or {}, event.get("tool_response")
+    least = min(1500, limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000), limit("LLM_TOKEN_OPTIMIZER_TOKENS", 6000))
+    if kind == "PreToolUse":
+        path = str(args.get("file_path") or "")
+        return bool(args.get("offset") or args.get("limit") or args.get("pages")) or (
+            # A document can hold much more text than it has bytes.
+            os.path.splitext(path)[1].lower() in (".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".cpp", ".cs", ".rb",
+                                                  ".php", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".html", ".css", ".sh", ".ps1")
+            and os.path.isfile(path) and os.path.getsize(path) < limit("LLM_TOKEN_OPTIMIZER_TOKENS", 6000))
+    if kind == "PostToolUse" and tool in SHELLS and isinstance(answer, dict):
+        return not answer.get("persistedOutputPath") and len(str(answer.get("stdout") or "")) < least
+    if kind == "PostToolUse" and tool in ("Grep", "Glob") and isinstance(answer, dict):
+        return len(str(answer.get("content") or "")) + len(str(answer.get("filenames") or "")) < least
+    return False
+
+
+SHELLS = ("Bash", "PowerShell")
+EVENT = None  # the event, once it has been read
+if __name__ == "__main__" and len(sys.argv) == 1:
+    if os.environ.get("LLM_TOKEN_OPTIMIZER_OFF") == "1":
+        sys.exit()
+    try:
+        EVENT = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        if nothing_to_do(EVENT):
+            sys.exit()
+    except Exception as exc:  # a broken hook must never block work
+        if os.environ.get("LLM_TOKEN_OPTIMIZER_DEBUG"):
+            print("llm-token-optimizer hook: %r" % exc, file=sys.stderr)
+        sys.exit()
+
 from compress import compress_log  # noqa: E402
 import count_tokens as counter  # noqa: E402
 from count_tokens import count_tokens, is_dense  # noqa: E402
@@ -66,15 +109,12 @@ NOISY = re.compile(
     r"pytest|unittest|tox|nox|jest|vitest|mocha|playwright|cypress|cargo\s+(?:build|test|check|clippy|run)|"
     r"go\s+(?:build|test|vet|mod)|make|cmake|ninja|bazel|mvn|(?:\./)?gradlew?|tsc|webpack|vite|eslint|"
     r"docker(?:\s+compose|-compose)?\s+(?:build|logs|up|pull)|kubectl\s+logs|terraform\s+(?:init|plan|apply)|"
+    r"gradle|sbt|phpunit|rspec|bunx|composer\s+(?:install|update|require)|poetry\s+(?:install|update|add)|(?:conda|mamba)\s+install|"
+    r"deno\s+test|turbo\s+\w+|nx\s+\w+|mix\s+(?:test|compile|deps\.get)|next\s+build|flutter\s+(?:build|test|pub)|ansible-playbook|"
+    r"helm\s+(?:install|upgrade)|(?:winget|choco|scoop)\s+(?:install|upgrade|update)|python3?\s+manage\.py\s+test|"
     r"journalctl|dmesg|apt(?:-get)?\s+\w+|brew\s+\w+|bundle\s+\w+|dotnet\s+\w+|swift\s+(?:build|test)|xcodebuild)\b", re.M)
-VERBATIM = re.compile(r"\b(?:cat|sed|awk|jq|diff|git\s+(?:diff|show|log|blame)|curl|compress\.py)\b|--json\b|<<")
-
-
-def limit(name, default):
-    try:
-        return int(os.environ.get(name, default))
-    except ValueError:
-        return default
+VERBATIM = re.compile(r"\b(?:cat|sed|awk|jq|diff|git\s+(?:diff|show|log|blame)|curl|compress\.py|Get-Content|Select-String)\b|--json\b|<<|"
+                      r"(?:^|[;&|(]\s*)(?:gc|type|sls)\s", re.M)
 
 
 def private_dir(path):
@@ -191,19 +231,44 @@ def before_read(event):
                        "permissionDecisionReason": reason}
 
 
+CAT = re.compile(r"(?:^|[;&\n(])\s*(cd|cat|nl)\s+([^;&|<>()\n]+?)\s*(?=$|[;)\n]|&&|\|\|)")
+GET_CONTENT = re.compile(r"(?:^|[;&\n(])\s*(cd|Set-Location|cat|gc|type|Get-Content)\s+([^;&|<>()\n]+?)\s*(?=$|[;)\n]|&&|\|\|)", re.I)
+
+
+def powershell_words(text):
+    """The words of a PowerShell command. A backslash is a plain character there. ValueError if they change what is printed."""
+    words, out = ["".join(m) for m in re.findall(r"'([^']*)'|\"([^\"$`]*)\"|([^\s'\"]+)", text)], []
+    while words:
+        word = words.pop(0)
+        if word.lower() == "-encoding" and words:
+            words.pop(0)
+        elif word.lower() not in ("-raw", "-path", "-literalpath"):
+            if word[:1] == "-" or re.search(r"[$`,@]", word):
+                raise ValueError(word)
+            out.append(word)
+    return out
+
+
 def outline_cats(event, command, stdout):
-    """Swap each long file printed by a plain `cat file` for its outline."""
+    """Swap each long file printed by a plain `cat file` or `Get-Content file` for its outline."""
+    power, original = event.get("tool_name") == "PowerShell", stdout
+    stdout = stdout.replace("\r\n", "\n") if power else stdout
+    again = "Read the ranges you need with offset and limit. If you do need the whole file, run the same command again." if power else \
+        "Print the ranges you need with sed -n 'A,Bp'. If you do need the whole file, run cat again."
+    swapped = False
     folders = [event.get("cwd") or os.getcwd()]
-    for m in re.finditer(r"(?:^|[;&\n(])\s*(cd|cat|nl)\s+([^;&|<>()\n]+?)\s*(?=$|[;)\n]|&&|\|\|)", command):
+    for m in (GET_CONTENT if power else CAT).finditer(command):
         try:
-            names = shlex.split(m.group(2))
+            names = powershell_words(m.group(2)) if power else shlex.split(m.group(2))
         except ValueError:
             continue
-        if m.group(1) == "cd":
+        if not names:
+            continue
+        if m.group(1).lower() in ("cd", "set-location"):
             folders.insert(0, os.path.join(folders[0], os.path.expanduser(names[0])))
             continue
         flags = "".join(n[1:] for n in names if re.fullmatch(r"-[A-Za-z]+", n))
-        if flags not in (("", "n") if m.group(1) == "cat" else ("ba",)):
+        if flags not in (("ba",) if m.group(1) == "nl" else ("", "n")):
             continue
         numbered, before = m.group(1) == "nl" or flags == "n", 0
         names = [n for n in names if n and n[0] != "-"]
@@ -230,18 +295,55 @@ def outline_cats(event, command, stdout):
                 text = text.strip()
             # Only swap text that is really there, so other output is never touched.
             if text and text in stdout:
-                note = outline_for(event, path, "Print the ranges you need with sed -n 'A,Bp'. If you do need the "
-                                                "whole file, run cat again.")
+                note = outline_for(event, path, again)
                 if note:
-                    stdout = stdout.replace(text, "[%s]" % note, 1)
-    return stdout
+                    stdout, swapped = stdout.replace(text, "[%s]" % note, 1), True
+    return stdout if swapped else original
+
+
+GIT_DIFF = re.compile(r"\bgit\s+(?:-\S+\s+)*(?:-C\s+\S+\s+)?(?:diff|show|log|stash\s+show)\b")
+MADE_BY_TOOLS = re.compile(
+    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock|deno\.lock|Cargo\.lock|poetry\.lock|uv\.lock|"
+    r"pdm\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|Podfile\.lock|pubspec\.lock|mix\.lock|flake\.lock|packages\.lock\.json|go\.sum|"
+    r"[^/]+\.min\.(?:js|css)|[^/]+\.(?:js|css)\.map)$")
+
+
+def fold_diffs(command, stdout):
+    """(a diff without the lines of lock files and minified files, what was done), or None."""
+    if len(stdout) < 3000 or not GIT_DIFF.search(command):
+        return None
+    out, folded, name, hidden = [], [], None, 0
+
+    def close():
+        nonlocal hidden
+        if hidden:
+            out.append("[%d lines of %s not shown]" % (hidden, name))
+            folded.append(name)
+        hidden = 0
+    for line in stdout.split("\n"):
+        m = re.match(r"diff --git a/.+ b/(.+?)\r?$", line)
+        if m:
+            close()
+            name = m.group(1) if MADE_BY_TOOLS.search(m.group(1)) and os.path.basename(m.group(1)) not in command else None
+        elif name and (line[:1] in (" ", "+", "-", "@", "\\") and not re.match(r"(?:---|\+\+\+) ", line)):
+            hidden += 1
+            continue
+        elif name and not re.match(r"(?:index|new|deleted|old|similarity|rename|copy|Binary|---|\+\+\+)\b|(?:---|\+\+\+) ", line):
+            close()
+            name = None  # the diff is over: the next commit, or what another command printed
+        out.append(line)
+    close()
+    if not folded:
+        return None
+    return "\n".join(out), "the changes in %d generated file%s are left out (%s)" % (
+        len(folded), "" if len(folded) == 1 else "s", ", ".join(list(dict.fromkeys(folded))[:5]))
 
 
 def shrink_output(command, stdout):
     """Return (compressed output, what was done to it), or None if it should be left alone."""
     if len(stdout) < limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000) or not NOISY.search(command) or VERBATIM.search(command):
         return None
-    short, done = compress_log(stdout, 2, []), "Runs of similar lines were cut, nothing else"
+    short, done = compress_log(stdout, 2, []), "Runs of similar lines were cut, and progress bars drawn over, nothing else"
     if len(short) > limit("LLM_TOKEN_OPTIMIZER_CHARS", 8000):
         short = compress_log(stdout, 3, [])
         done = ("Kept: the start, the end, and lines that look like errors or warnings with the lines around them. "
@@ -604,7 +706,8 @@ def after_bash(event):
     response = event.get("tool_response")
     if not isinstance(response, dict) or response.get("isImage") or not isinstance(response.get("stdout"), str):
         return None
-    if response.get("interrupted") or any(response.get(k) for k in ("exit_code", "exitCode", "returncode")):
+    if response.get("interrupted") or any(
+            response.get(k) for k in ("exit_code", "exitCode", "returncode", "hiddenRunFailure")):
         return None  # the cause of a failure can be on any line
     stdout, path = response["stdout"], response.get("persistedOutputPath")
     if path:
@@ -623,7 +726,8 @@ def after_bash(event):
         return {"hookEventName": "PostToolUse", "updatedToolOutput": new}
     lighter = None if tidy.PRINTS_FILE.search(command) else tidy.shorter(stdout)
     lighter = TABLE_NOTE + lighter if lighter else None
-    cut = None if lighter else cut_long_lines(command, stdout)
+    power = event.get("tool_name") == "PowerShell"  # it quotes in another way than the search code expects
+    cut = None if lighter else fold_diffs(command, stdout) or (None if power else cut_long_lines(command, stdout))
     if cut:
         lighter = "[llm-token-optimizer: %s. Full output: %s]\n%s" % (cut[1], path or save_output(event, stdout), cut[0])
     if not path and (SEARCH.search(command) or LISTING.search(command)):
@@ -688,14 +792,13 @@ def installed_by_hand():
 
 def run_hook():
     try:
-        if os.environ.get("LLM_TOKEN_OPTIMIZER_OFF") == "1":
-            return
         if os.environ.get("CLAUDE_PLUGIN_ROOT") and installed_by_hand():
             return
-        event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        event = EVENT
         kind = (event.get("hook_event_name"), event.get("tool_name"))
         handler = {("PostToolUse", "Grep"): after_search, ("PostToolUse", "Glob"): after_search,
                    ("PreToolUse", "Read"): before_read, ("PostToolUse", "Bash"): after_bash,
+                   ("PostToolUse", "PowerShell"): after_bash,
                    ("SessionStart", None): session_start}.get(kind)
         if kind[0] == "PostToolUse" and str(kind[1]).startswith("mcp__"):
             handler = after_app
@@ -730,7 +833,7 @@ def settings(project, install):
     before = json.dumps(data)
     hooks = data.setdefault("hooks", {})
     installed = any(is_ours(h) for groups in hooks.values() for group in groups for h in group.get("hooks", []))
-    for name, matcher in (("SessionStart", "startup|clear|compact"), ("PreToolUse", "Read"), ("PostToolUse", "Bash|Grep|Glob|mcp__.*")):
+    for name, matcher in (("SessionStart", "startup|clear|compact"), ("PreToolUse", "Read"), ("PostToolUse", "Bash|PowerShell|Grep|Glob|mcp__.*")):
         groups = []
         for group in hooks.get(name, []):
             rest = [h for h in group.get("hooks", []) if not is_ours(h)]

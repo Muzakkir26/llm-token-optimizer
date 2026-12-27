@@ -7,6 +7,7 @@ def prepare(template, arm):
     g("init","-q"); g("add","-A"); g("commit","-qm","base")
     open(d+"/.git/info/exclude","a").write(".claude\n")
     if arm not in("with","without","skill"):  # any other setup is a CLAUDE.md file in setups/
+        if not os.path.exists(HERE+"/setups/"+arm+".md"): raise FileNotFoundError("write the instructions of this setup in benchmarks/setups/%s.md first"%arm)
         open(d+"/.git/info/exclude","a").write("CLAUDE.md\n"); shutil.copy(HERE+"/setups/"+arm+".md",d+"/CLAUDE.md")
     if arm in("with","skill"):
         shutil.copytree(SKILL,d+"/.claude/skills/llm-token-optimizer",ignore=shutil.ignore_patterns("__pycache__"))

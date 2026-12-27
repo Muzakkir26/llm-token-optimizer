@@ -1,27 +1,137 @@
 # LLM Token Optimizer
 
-A Claude skill that cuts token use while aiming to keep answers just as good. It has working rules for the
-assistant and eight scripts that need only Python 3.9 or later.
-PDF files also need `pip install pypdf`.
+[![tests](https://github.com/Muzakkir26/llm-token-optimizer/actions/workflows/tests.yml/badge.svg)](https://github.com/Muzakkir26/llm-token-optimizer/actions/workflows/tests.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Current version: **1.8.0**
+Claude Code with fewer tokens, aiming to keep answers just as good. It searches documents instead of loading them, outlines long files, and shortens
+build logs, search results and JSON before they fill the conversation. Everything runs on your machine, with Python 3.9 or later.
+
+Current version: **1.8.1** ([changes](CHANGELOG.md))
+
+```
+/plugin install llm-token-optimizer --marketplace Muzakkir26/llm-token-optimizer
+```
+
+## What it saves
+
+Cost per task against the same task without the skill, with 95% intervals:
+
+| Tasks | Sonnet 5.6 | Haiku 5.5 | Measured with |
+|---|---|---|---|
+| Ten coding, log and document tasks | -17% (-19% to -15%) | -15% (-21% to -9%) | 1.7 |
+| The same ten tasks | not measured | -9% (-16% to -2%) | 1.8 |
+| Four questions about long PDF, Word and Excel files | -39% (-41% to -37%) | -48% (-53% to -44%) | an early version, 1.7 |
+| One chat with ten questions about documents and code | -44% | -30% | an early version |
+
+It helps most with documents and long chats, and little with short tasks: a few cost more than without it. Version 1.8.1 fixes errors and
+has not been measured. [All results, including the losses](#all-results), the [method and the raw data](benchmarks/README.md) are public.
+
+## What it looks like
+
+A build that printed 900 lines reaches the model as this, and the full output stays on disk:
+
+```
+[llm-token-optimizer: 900 lines shortened to 3. Runs of similar lines were cut, ... Full output: ~/.cache/llm-token-optimizer/output/3f2a….log]
+compiling module 0 of 900 ok
+[... 898 similar lines]
+compiling module 899 of 900 ok
+```
+
+A question about a spreadsheet does not need the spreadsheet:
+
+```
+$ python3 table.py sales.csv --sum Total
+3 of 3 rows match
+left out: 3 total or subtotal rows (East Total, West Total, Grand Total)
+Total = 600 | rows 3 | average 200 | lowest 100 | highest 300
+```
+
+## Install
+
+**Claude Code**, version 2.1.275 or later. The command above installs the skill and turns on its automatic mode. For PDF files, also run `pip install pypdf`.
+
+**Claude app.** Upload `llm-token-optimizer.skill` in the Skills settings. The app has no automatic mode, so the savings above do not apply to it.
+
+**By hand.** Copy the `llm-token-optimizer` folder to `~/.claude/skills/`, then run:
+
+```sh
+python3 ~/.claude/skills/llm-token-optimizer/scripts/hook.py --install
+```
+
+This adds three hooks to `~/.claude/settings.json` after making a backup. Use `--project` for the current project only, and `--uninstall` to
+remove them. Start a new session afterwards. **When you update, run `--install` again**, because the list of watched tools can change.
+
+Remove other token-saving skills first, so that two do not run at once.
+
+## Automatic mode
+
+| When | What happens |
+|---|---|
+| A session starts | Five short working rules are added, about 150 tokens. If the project has documents, it also says how to search them |
+| A file over 200 lines and about 6,000 tokens is read in full, or printed with `cat` or `Get-Content` | An outline with line numbers is shown. Asking again gives the file |
+| A build, test, install or log command prints over 8,000 characters | Similar lines are cut first. If that is not enough, it keeps the start, the end, and lines that look like trouble with the lines around them |
+| A `git diff`, `show` or `log` holds lock files or minified files | They are named with their number of lines, but not printed. All other changes are shown in full. Naming the file in the command shows it |
+| A command or a connected app returns JSON over 3,000 characters | It becomes a table with every value kept |
+| A search hits lines over 2,000 characters | They are cut to the text around every match. If some do not fit, it says how many |
+| Search results or file lists repeat long paths | Each path is written once. Nothing is removed |
+
+It works with the Bash and PowerShell tools, Grep, Glob and connected apps. Cutting long search lines works in Bash only.
+A cause that uses none of the usual words can be cut from a log, so the note always says what was done and where the full output is.
+
+Commands that exit with an error or are stopped are not shortened. If the hook itself fails, the call goes ahead as
+normal. Files outside the project, and files covered by a deny or ask rule for Read, are left to Claude
+Code's own permission check. Files the hook saves are kept in `~/.cache/llm-token-optimizer` and removed
+after a week.
+
+Environment settings: `LLM_TOKEN_OPTIMIZER_OFF=1` turns it off. `LLM_TOKEN_OPTIMIZER_LINES`,
+`LLM_TOKEN_OPTIMIZER_TOKENS` and `LLM_TOKEN_OPTIMIZER_CHARS` change the limits.
+
+## The scripts
 
 | Script | What it does |
 |---|---|
 | `skim.py` | Finds facts in a file or folder, outlines it with line numbers, or prints one function or section |
 | `table.py` | Filters, counts and adds up rows of an Excel or CSV file |
 | `compress.py` | Shortens prose, logs and code comments, and reports the percentage saved |
-| `count_tokens.py` | Estimates tokens and cost for a file or folder |
-| `documents.py` | Gets the text out of Word, Excel, PowerPoint, PDF and Jupyter files, for the scripts above |
-| `formats.py` | The same for LibreOffice, e-mail, e-books and RTF |
 | `tidy.py` | Turns JSON records into a table with the same data |
-| `hook.py` | Makes Claude Code apply `skim.py`, `compress.py` and `tidy.py` automatically |
+| `count_tokens.py` | Estimates tokens and cost for a file or folder |
 | `audit.py` | Shows where the tokens went in a Claude Code session and what was avoidable |
+| `hook.py` | The automatic mode |
+| `documents.py`, `formats.py` | Get the text out of documents, for the scripts above |
 
-## Results
+On Windows, use `python` instead of `python3`.
 
-Ten tasks, three runs each with and without the skill and its hook, on Claude Sonnet 5.6 in Claude Code.
-Every run, on both sides, gave a correct result by automatic checks.
+```sh
+cd llm-token-optimizer/scripts
+python3 skim.py src/app.py --show main
+python3 skim.py contract.pdf --find "notice|interest|liability"
+python3 table.py sales.xlsx --where "Region=East" --sum Total --by Product
+python3 count_tokens.py src/ --model sonnet
+python3 audit.py --last 5          # run it in a project folder
+set -o pipefail; npm test 2>&1 | python3 compress.py - --as log
+```
+
+Token counts are estimates. Install `tiktoken` for closer ones. Prices are those of December 2026, so pass `--price` for a real budget.
+
+### Documents
+
+It reads `.docx`, `.xlsx`, `.pptx`, `.pdf`, `.ipynb`, `.odt`, `.ods`, `.odp`, `.eml`, `.epub` and `.rtf`. Save `.doc`, `.xls` and `.ppt` in the new format first.
+
+- It includes what is easy to miss: automatic clause numbers, comments, chart values, footers, hidden rows, crossed-out text and filled-in form fields.
+- Sums handle merged cells, subtotal rows, `1,240.50`, `1.240,50` and `1,00,000`, and dates such as 13/06/2025.
+- If it cannot tell whether 03/06/2025 is in March or June, or whether a row is a total, it says so instead of guessing.
+- Pictures and scanned pages have no text to read.
+
+## All results
+
+<details>
+<summary>Tables for every set of tasks</summary>
+
+These were measured with earlier versions. With few runs per task, treat single rows as rough.
+
+### Ten tasks, Sonnet 5.6, first version
+
+Three runs each with and without the skill and its hook. Every answer on both sides was correct by automatic checks.
 
 <!-- table: first -->
 | Task | Without | With | Change |
@@ -39,11 +149,8 @@ Every run, on both sides, gave a correct result by automatic checks.
 | **All tasks** | **$0.672** | **$0.559** | **-17%** |
 <!-- end -->
 
-The 95% interval for the total is -27% to -8%. One baseline run read the whole handbook and cost four times
-the usual amount. Without that run the total is -11%. With three runs per task, treat single rows as rough.
-
-Most of the saving came from the hook's session rules: the outline or log step was needed in only 1 of 30
-runs. Install the hook to get these results. See [benchmarks](benchmarks/README.md) for the method and raw data.
+The 95% interval for the total is -27% to -8%. One baseline run read the whole handbook and cost four times the usual amount. Without
+that run the total is -11%. Most of the saving came from the hook's session rules: the outline or log step was needed in only 1 of 30 runs.
 
 ### Word, Excel and PDF files
 
@@ -61,14 +168,6 @@ Four questions about long documents that were not used while building the skill.
 
 These need the hook. With the skill alone, the same questions cost about 21% less on Sonnet and 14% less on Haiku.
 
-Since version 1.7 the scripts also read what Office keeps outside the plain text: automatic clause numbers, comments, chart values, slide
-footers, hidden rows and columns, link addresses, and filled-in PDF form fields. When a search finds a row or paragraph, its comment comes with it.
-On four questions about such details, the cost was 32% lower on Sonnet and 42% lower on Haiku than without the skill, and all answers were right.
-
-Version 1.8 also reads LibreOffice files (`.odt`, `.ods`, `.odp`), e-mail (`.eml`), e-books (`.epub`) and `.rtf`. It marks crossed-out text, and it adds up
-sheets with merged cells, decimal commas (1.240,50) and dates such as 13/06/2025 correctly. If it cannot tell whether 03/06/2025 is in March or June, it says so
-instead of guessing. The old formats `.doc`, `.xls` and `.ppt` have to be saved in the new format first.
-
 ### Long chats and calculations
 
 <!-- table: chats -->
@@ -78,16 +177,9 @@ instead of guessing. The old formats `.doc`, `.xls` and `.ppt` have to be saved 
 | Adding up and comparing rows of a spreadsheet | 0% | -15% |
 <!-- end -->
 
-The chat was run twice per side on Sonnet and three times on Haiku. The skill keeps less text in the
-conversation, and every later question pays for that text again. For calculations in a spreadsheet the skill alone, without the hook, costs slightly more.
+The chat was run twice per side on Sonnet and three times on Haiku. For calculations in a spreadsheet the skill alone, without the hook, costs slightly more.
 
 ### New tasks and connected apps
-
-Costs are against no skill, with 95% intervals. The seven new tasks were not used while improving the skill. Three of the ten chat
-questions were. The tables above were measured with earlier versions of the skill.
-Answer quality was not perfect on every run: with the skill, one of 24 "explain this" answers (CORS, on Sonnet) left out one of the
-four points the check looks for and scored 0.75. The same questions without the skill all scored 1.0. The checks look for facts, not style.
-One row is a loss: on Sonnet, JSON printed by a command cost more, though the runs vary too much to be sure.
 
 <!-- table: new -->
 | Test | Sonnet 5.6 | Haiku 5.5 |
@@ -99,92 +191,14 @@ One row is a loss: on Sonnet, JSON printed by a command cost more, though the ru
 | A code search that also hits bundled files | +1% (-4% to +4%) | +2% (-1% to +4%) |
 <!-- end -->
 
-Version 1.3 fixed errors and was checked on six log, search and app tasks: -19% (-24% to -14%) on Sonnet 5.6 and -10% (-16% to -3%) on Haiku 5.5. All answers were correct.
+The seven new tasks were not used while improving the skill. Three of the ten chat questions were. One of 24 "explain this" answers with the
+skill left out one of four expected points and scored 0.75. Without the skill they all scored 1.0. The checks look for facts, not style.
 
-Version 1.4 groups search results and file lists. On two new tasks in a project with deep folders: -19% (-24% to -12%) on Sonnet 5.6 and -22% (-36% to -6%) on Haiku 5.5 against no skill.
-Against version 1.3.2 it was -10% (-17% to -1%) on Sonnet 5.6 and +1% (-18% to +24%) on Haiku 5.5. All 48 answers were correct.
+</details>
 
-Version 1.5 no longer outlines files under about 6,000 tokens, because Claude mostly read those in full anyway. On three new tasks
-about medium-sized source files: -29% (-34% to -24%) on Sonnet 5.6 and -24% (-30% to -19%) on Haiku 5.5 against no skill. All answers were correct.
+## Contribute
 
-## Install
-
-**Claude Code.** This installs the skill and turns on its automatic mode. It needs version 2.1.275 or later, and Python 3.9 or later.
-
-```
-/plugin install llm-token-optimizer --marketplace Muzakkir26/llm-token-optimizer
-```
-
-**Claude app.** Upload `llm-token-optimizer.skill` in the Skills settings. The app has no automatic mode, so the savings above
-do not apply to it.
-
-Remove other token-saving skills first, so that two do not run at once.
-
-Install `tiktoken` for closer token counts. Without it the scripts use a character-based estimate.
-
-## Examples
-
-On Windows, use `python` instead of `python3`.
-
-```sh
-python3 llm-token-optimizer/scripts/skim.py src/
-python3 llm-token-optimizer/scripts/skim.py src/app.py --show main
-python3 llm-token-optimizer/scripts/skim.py contract.pdf --find "notice|interest|liability"
-python3 llm-token-optimizer/scripts/table.py sales.xlsx --where "Region=East" --sum Total --by Product
-npm test 2>&1 | python3 llm-token-optimizer/scripts/compress.py - --as log
-python3 llm-token-optimizer/scripts/compress.py notes.txt --level 2
-python3 llm-token-optimizer/scripts/count_tokens.py src/ --price 3
-```
-
-## Automatic mode for Claude Code
-
-The plugin turns this on. If you copied the folder to `~/.claude/skills/` instead, run:
-
-```sh
-python3 ~/.claude/skills/llm-token-optimizer/scripts/hook.py --install
-```
-
-This adds three hooks to `~/.claude/settings.json` after making a backup. Use `--project` to change only
-the current project, and `--uninstall` to remove them. Start a new session afterwards.
-
-- **Session start.** Adds five short working rules, about 150 tokens. If the project has Word, Excel, PowerPoint,
-  PDF or Jupyter files, it also names them and says how to search them.
-- **Long files, over 200 lines and about 6,000 tokens.** The first full read, or plain `cat` with or without line numbers, returns an outline. Repeating it returns the file.
-- **Build, test, install and log commands.** Output over 8,000 characters is shortened. Runs of similar lines go first. If
-  that is not enough, it keeps the start, the end, and lines that look like errors or warnings with the lines around them.
-  A cause that uses none of the usual words can be cut, so the note says what was done and where the full output is.
-  Diffs are left alone.
-- **Data from connected apps and commands.** JSON over 3,000 characters becomes a table with every value kept. In searches,
-  lines over 2,000 characters are cut to the text around every match. If some matches do not fit, the note says how many
-  and where the full output is. If the matches cannot be found for certain,
-  or not within two seconds, the line stays whole.
-- **Search results and file lists.** When many lines start with the same file or folder, it is written once above them.
-  Nothing is removed. This also works for Claude Code's own Grep and Glob.
-
-Commands that exit with an error or are stopped are not shortened. If the hook itself fails, the call goes ahead as
-normal. Files outside the project, and files covered by a deny or ask rule for Read, are left to Claude
-Code's own permission check. Files the hook saves are kept in `~/.cache/llm-token-optimizer` and removed
-after a week.
-
-Environment settings: `LLM_TOKEN_OPTIMIZER_OFF=1` turns it off. `LLM_TOKEN_OPTIMIZER_LINES`,
-`LLM_TOKEN_OPTIMIZER_TOKENS` and `LLM_TOKEN_OPTIMIZER_CHARS` change the limits.
-
-## See where tokens went
-
-```sh
-python3 ~/.claude/skills/llm-token-optimizer/scripts/audit.py --last 5
-```
-
-With the plugin, ask Claude "where did my tokens go?" instead.
-
-Run it in a project folder. It reads Claude Code's transcripts on your machine and sends nothing anywhere.
-
-## Develop
-
-```sh
-python3 -m unittest discover tests
-rm -f llm-token-optimizer.skill && zip -rX llm-token-optimizer.skill llm-token-optimizer -x '*__pycache__*'
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md). A small file that gives a wrong result is the most useful thing you can send. Security: [SECURITY.md](SECURITY.md).
 
 ## License
 
