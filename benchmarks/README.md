@@ -70,6 +70,17 @@ version 1.3.2. The intervals are in the main README. On Sonnet the grouping save
 difference to version 1.3.2: the file question got cheaper and the search question dearer, and single runs vary a lot. The task was
 made to suit the new feature, with long paths and many matches. In small projects with short paths it is rarely used.
 
+## Version 1.5
+
+`version-1.5.csv` holds 129 runs. In earlier runs the outline of a 4,600-token file was followed by a full read in 10 of 13 cases, so it
+only added a turn. For files over 6,000 tokens that happened in 1 of 21. These runs compare a limit of 1,500 tokens (version 1.4),
+6,000 (now used) and, on Haiku, 12,000.
+
+- **Three new tasks** (`SET=medium`) on source files of about 4,600 and 8,000 tokens. The limit made no clear difference, because Claude
+  mostly searched first. On Sonnet no outline was shown at all. The figures against no skill are in the main README.
+- **"Write docs from code"** (`overview`), an older task that needs most of a 4,600-token file. On Haiku the old limit cost 12% more
+  than no skill and the new one 4% less. On Sonnet no outline was shown and the costs are within the usual spread.
+
 ## Run it again
 
 It uses your Claude account: the original 60 runs cost $4.39. `BUDGET` in `bench.py` stops new runs at $13.50.
@@ -92,7 +103,7 @@ python3 build_more.py
 SET=documents MODEL=haiku python3 bench.py 6 "" documents.jsonl
 ```
 
-The sets are `documents`, `calculations`, `mixed-chat`, `explain-chat`, `new`, `app` and `deep`. Their questions and graders are in
+The sets are `documents`, `calculations`, `mixed-chat`, `explain-chat`, `new`, `app`, `deep` and `medium`. Their questions and graders are in
 `more_tasks.py`. Those runs were first made with several separate scripts. They were joined into these files afterwards, and the
 task files they build were compared with the originals.
 

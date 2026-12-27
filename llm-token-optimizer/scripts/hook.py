@@ -19,8 +19,9 @@
 With no option it reads a hook event from stdin, which is how Claude Code runs it.
 If anything goes wrong it stays silent and the tool call proceeds as normal.
 
-Environment: LLM_TOKEN_OPTIMIZER_OFF=1 turns it off, LLM_TOKEN_OPTIMIZER_LINES (default 200) and
-LLM_TOKEN_OPTIMIZER_CHARS (default 8000) set the limits for files and command output.
+Environment: LLM_TOKEN_OPTIMIZER_OFF=1 turns it off. LLM_TOKEN_OPTIMIZER_LINES (default 200) and
+LLM_TOKEN_OPTIMIZER_TOKENS (default 6000) set how long a file must be to get an outline, and
+LLM_TOKEN_OPTIMIZER_CHARS (default 8000) how long command output must be to get shortened.
 """
 import argparse
 import glob
@@ -109,8 +110,9 @@ def outline_for(event, path, how):
     while len(shown) > 1 and sum(len(skim.clip(t, 140)) + 2 * d + 12 for d, _, t in shown) > 7500:
         shown, omitted = shown[:-1], omitted + 1
     body = "\n".join("%s%s %s" % ("  " * d, w, skim.clip(t, 140)) for d, w, t in shown)
-    # A whole read must cost clearly more than the outline, or this saves nothing.
-    if lines <= limit("LLM_TOKEN_OPTIMIZER_LINES", 200) or tokens < 3 * count_tokens(body, True) or tokens < 1500:
+    # A whole read must cost clearly more than the outline, or this saves nothing. An outline costs an extra turn, and
+    # for shorter files Claude mostly went on to read the whole file anyway.
+    if lines <= limit("LLM_TOKEN_OPTIMIZER_LINES", 200) or tokens < 3 * count_tokens(body, True) or tokens < limit("LLM_TOKEN_OPTIMIZER_TOKENS", 6000):
         return None
     if not first_time(event, path):
         return None

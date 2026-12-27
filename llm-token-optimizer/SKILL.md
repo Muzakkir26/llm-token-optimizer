@@ -49,7 +49,7 @@ of repeating it. If they ask for detail or a full file, give it.
 
 ## Input
 
-- Search for a name or string. Outline a file over 200 lines, then read only the ranges you need.
+- Search for a name or string. Outline a file over 500 lines, then read only the ranges you need.
 - Never reread a file that has not changed.
 - Limit output at the source: narrow patterns, `head`, quiet flags, `--stat`.
 

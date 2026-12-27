@@ -122,9 +122,9 @@ def new():
     return table(["Test", SONNET, HAIKU], body)
 
 
-def latest(version, old="no skill"):
+def latest(version, old="no skill", skip=()):
     """The figures in the sentences about one version."""
-    parts = [rows("version-%s.csv" % version, model=m) for m in (SONNET, HAIKU)]
+    parts = [[r for r in rows("version-%s.csv" % version, model=m) if r["task"] not in skip] for m in (SONNET, HAIKU)]
     return " and ".join("%s (%s) on %s" % (change(p, "task", "setup", "version " + version, old),
                                            interval(p, "task", "setup", "version " + version, old), m)
                         for p, m in zip(parts, (SONNET, HAIKU)))
@@ -138,7 +138,8 @@ def main():
         assert n == 1, name
     for start, figures, end in ((r"six log, search and app tasks: ", latest("1.3"), r"\. All answers"),
                                 (r"project with deep folders: ", latest("1.4"), r" against no skill"),
-                                (r"Against version 1\.3\.2 it was ", latest("1.4", "version 1.3.2"), r"\. All")):
+                                (r"Against version 1\.3\.2 it was ", latest("1.4", "version 1.3.2"), r"\. All"),
+                                (r"medium-sized source files: ", latest("1.5", skip=("overview",)), r" against no skill")):
         text, n = re.subn("(%s).*?(%s)" % (start, end), lambda m: m[1] + figures + m[2], text)
         assert n == 1, start
     if "--check" in sys.argv:

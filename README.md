@@ -91,6 +91,9 @@ Version 1.3 fixed errors and was checked on six log, search and app tasks: -19% 
 Version 1.4 groups search results and file lists. On two new tasks in a project with deep folders: -19% (-24% to -12%) on Sonnet 5.6 and -22% (-36% to -6%) on Haiku 5.5 against no skill.
 Against version 1.3.2 it was -10% (-17% to -1%) on Sonnet 5.6 and +1% (-18% to +24%) on Haiku 5.5. All 48 answers were correct.
 
+Version 1.5 no longer outlines files under about 6,000 tokens, because Claude mostly read those in full anyway. On three new tasks
+about medium-sized source files: -29% (-34% to -24%) on Sonnet 5.6 and -24% (-30% to -19%) on Haiku 5.5 against no skill. All answers were correct.
+
 ## Install
 
 **Claude Code.** This installs the skill and turns on its automatic mode. It needs version 2.1.275 or later, and Python 3.9 or later.
@@ -133,7 +136,7 @@ the current project, and `--uninstall` to remove them. Start a new session after
 
 - **Session start.** Adds five short working rules, about 140 tokens. If the project has Word, Excel, PowerPoint,
   PDF or Jupyter files, it also names them and says how to search them.
-- **Files over 200 lines.** The first full read, or plain `cat` with or without line numbers, returns an outline. Repeating it returns the file.
+- **Long files, over 200 lines and about 6,000 tokens.** The first full read, or plain `cat` with or without line numbers, returns an outline. Repeating it returns the file.
 - **Build, test, install and log commands.** Output over 8,000 characters is shortened. Runs of similar lines go first. If
   that is not enough, it keeps the start, the end, and lines that look like errors or warnings with the lines around them.
   A cause that uses none of the usual words can be cut, so the note says what was done and where the full output is.
@@ -148,8 +151,8 @@ normal. Files outside the project, and files covered by a deny or ask rule for R
 Code's own permission check. Files the hook saves are kept in `~/.cache/llm-token-optimizer` and removed
 after a week.
 
-Environment settings: `LLM_TOKEN_OPTIMIZER_OFF=1` turns it off. `LLM_TOKEN_OPTIMIZER_LINES` and
-`LLM_TOKEN_OPTIMIZER_CHARS` change the two limits.
+Environment settings: `LLM_TOKEN_OPTIMIZER_OFF=1` turns it off. `LLM_TOKEN_OPTIMIZER_LINES`,
+`LLM_TOKEN_OPTIMIZER_TOKENS` and `LLM_TOKEN_OPTIMIZER_CHARS` change the limits.
 
 ## See where tokens went
 

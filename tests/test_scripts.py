@@ -380,7 +380,8 @@ class Hook(unittest.TestCase):
         self.big = os.path.join(self.home, "big.py")
         with open(self.big, "w") as fh:
             fh.write("".join("def f%d(x):\n    a = x + 1\n    b = a * 2\n    c = b - 3\n    print(a, b, c)\n"
-                             "    d = [a, b, c]\n    return d\n\n" % i for i in range(60)))
+                             "    d = [a, b, c, 'some more text to make this file long enough for an outline, line by line']\n"
+                             "    return d\n\n" % i for i in range(150)))
 
     def send(self, event, **env):
         res = run("hook.py", stdin=event if isinstance(event, str) else json.dumps(event), env=dict(self.env, **env))
@@ -524,6 +525,15 @@ class Hook(unittest.TestCase):
         for same in ({"filenames": names[:3]}, {"filenames": []}, {"mode": "count", "content": ""}, "text", None):
             self.assertIsNone(tool("Grep", same))
 
+    def test_medium_files_are_shown_in_full(self):
+        with open(self.big) as fh:
+            text = fh.read()
+        with open(self.big, "w") as fh:
+            fh.write(text[:len(text) // 2])  # over 200 lines, under 6,000 tokens
+        self.assertIsNone(self.send(self.read()))
+        self.assertIsNone(self.send(dict(self.bash("cat big.py", text[:len(text) // 2]), cwd=self.home)))
+        self.assertIsNotNone(self.send(self.read(), LLM_TOKEN_OPTIMIZER_TOKENS="1500"))
+
     def test_empty_name_in_cat(self):
         with open(self.big) as fh:
             event = dict(self.bash('cat "" big.py', fh.read()), cwd=self.home)
@@ -581,7 +591,7 @@ class Hook(unittest.TestCase):
             self.assertIsNone(self.send(dict(self.bash(command, text), cwd=self.home, session_id=command)), command)
 
     def test_cat_with_line_numbers_and_wildcards(self):
-        rows = ["def f%d(a):" % (i // 5) if i % 5 == 0 else "    value_%d = a + %d" % (i, i) for i in range(400)]
+        rows = ["def f%d(a):" % (i // 5) if i % 5 == 0 else "    value_%d = a + %d" % (i, i) for i in range(1200)]
         path = os.path.join(self.home, "big.py")
         with open(path, "w") as fh:
             fh.write("\n".join(rows) + "\n")
@@ -594,7 +604,7 @@ class Hook(unittest.TestCase):
             self.assertIsNotNone(out, command)
             text = json.dumps(out)
             self.assertIn("here is its outline instead", text)
-            self.assertNotIn("value_399", text)
+            self.assertNotIn("value_1199", text)
             self.assertIsNone(self.send(event), "asking again shows the file")
 
     def test_json_from_commands_and_apps(self):

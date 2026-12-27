@@ -85,6 +85,16 @@ def sets(has, load, same):
                                     has(*[o["order_id"] for o in right["refunds"]], *[money(o["total_cents"]) for o in right["refunds"]])),
             "search with bundled files": ("t_min", ["Where is formatMoney defined, and which source files call it?"],
                                           has(r"src/money\.js", "cart", "invoice", "refund"))}
+    def helper(r):
+        with open(r["dir"] + "/lib/response.js") as fh:
+            code = fh.read()
+        return float(bool(re.search(r"res\.noCache\s*=\s*function", code) and "no-store" in code and len(code) > 24000))
+    out["medium"] = {
+        "add a helper": ("session", ["Add res.noCache() to lib/response.js. It sets Cache-Control to no-store and can be chained. Follow the style of the file."], helper),
+        "explain a module": ("session", ["Walk me through what lib/response.js does when res.send, res.json and res.sendFile are called."],
+                             has("ETag", "Content-Type", "json replacer|replacer", "304|fresh", "absolute|root")),
+        "two settings": ("session", ["In lib/application.js, how do app.set, app.enabled and app.render use the settings, and what does the mounted app inherit?"],
+                         has("trust proxy", "view cache", "inherit|prototype", "enabled"))}
     if os.path.exists("T/deep.json"):
         with open("T/deep.json") as fh:
             right = json.load(fh)
