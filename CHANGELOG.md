@@ -1,5 +1,32 @@
 # Changes
 
+## 1.9.0 (2026-12-29)
+
+If you installed the hook by hand, run `hook.py --install` again after updating.
+
+**Faster**
+
+- The hook keeps its scripts compiled and loads only the parts an event needs.
+- On Windows, the plugin no longer tries the Microsoft Store link for `python3` first.
+
+**Fixed**
+
+- On Windows without Git Bash, the hook did not run, because its command was not valid in PowerShell.
+- The Python settings and packages of a project can no longer change how the hook runs.
+- On Windows, the hook could show the outline of a file that a rule such as `Read(//c/Users/me/secret/**)` blocks. It now follows such rules.
+- Failed tests marked only with ✕, ✗, × or `not ok` could be cut from a log. They now stay.
+- The hook stopped with an error if `LLM_TOKEN_OPTIMIZER_SECONDS` was not a number.
+- An outline was lost if another session removed the same old file at that moment.
+- `count_tokens.py --model haiku` says that prompts over 100,000 tokens cost more.
+- `audit.py` uses `tiktoken` if it is installed. It said that it was missing.
+- More build commands are recognised, such as `npm t`, `npm --prefix app test`, `yarn workspace web test`, `./mvnw` and `.venv/bin/pytest`.
+
+**Other**
+
+- The hook is split into small files, and `python tests/run.py` runs the tests several at a time.
+- A tag such as `v1.9.0` publishes a release with the `.skill` file.
+- The benchmark has a `rules` setup, which shows how much the session rules save without the rest of the hook.
+
 ## 1.8.1 (2026-12-27)
 
 If you installed the hook by hand, run `hook.py --install` again after updating.

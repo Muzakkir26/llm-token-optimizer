@@ -6,12 +6,14 @@ def prepare(template, arm):
     g=lambda *a: subprocess.run(["git","-c","user.name=x","-c","user.email=x@x",*a],cwd=d,capture_output=True)
     g("init","-q"); g("add","-A"); g("commit","-qm","base")
     open(d+"/.git/info/exclude","a").write(".claude\n")
-    if arm not in("with","without","skill"):  # any other setup is a CLAUDE.md file in setups/
+    if arm not in("with","without","skill","rules"):  # any other setup is a CLAUDE.md file in setups/
         if not os.path.exists(HERE+"/setups/"+arm+".md"): raise FileNotFoundError("write the instructions of this setup in benchmarks/setups/%s.md first"%arm)
         open(d+"/.git/info/exclude","a").write("CLAUDE.md\n"); shutil.copy(HERE+"/setups/"+arm+".md",d+"/CLAUDE.md")
-    if arm in("with","skill"):
+    if arm in("with","skill","rules"):
         shutil.copytree(SKILL,d+"/.claude/skills/llm-token-optimizer",ignore=shutil.ignore_patterns("__pycache__"))
-        if arm=="with": subprocess.run([sys.executable,".claude/skills/llm-token-optimizer/scripts/hook.py","--install","--project"],cwd=d,capture_output=True,check=True)
+        if arm in("with","rules"): subprocess.run([sys.executable,".claude/skills/llm-token-optimizer/scripts/hook.py","--install","--project"],cwd=d,capture_output=True,check=True)
+        if arm=="rules":  # only the session rules: no outlines and no shortened output
+            p=d+"/.claude/settings.local.json"; s=json.load(open(p,encoding="utf-8")); s["hooks"]={"SessionStart":s["hooks"]["SessionStart"]}; json.dump(s,open(p,"w",encoding="utf-8"))
     return d
 def run_one(template, prompts, arm, model="sonnet", cap="0.8"):
     d=prepare(template,arm); out=dict(arm=arm,dir=d,cost=0,turns=0,output=0,cached=0,written=0,fresh=0,texts=[],hook=0,skill=0); sid=None

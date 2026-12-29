@@ -16,10 +16,11 @@ import os
 import re
 import sys
 
-sys.dont_write_bytecode = True
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 from count_tokens import count_tokens, method_note  # noqa: E402
-from hook import shrink_output  # noqa: E402
+from hook_logs import shrink_output  # noqa: E402
 
 BIG_READ = 200
 

@@ -1,0 +1,23 @@
+name: release
+# Push a tag such as v1.9.0 to publish that version with the .skill file.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install pypdf
+      - run: python tools/package.py --check
+      - run: python tools/notes.py "$GITHUB_REF_NAME" > notes.md
+      - run: python tests/run.py
+      - run: gh release create "$GITHUB_REF_NAME" llm-token-optimizer.skill --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

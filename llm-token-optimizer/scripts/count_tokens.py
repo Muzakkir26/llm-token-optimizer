@@ -10,7 +10,8 @@ import math
 import os
 import sys
 
-sys.dont_write_bytecode = True
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 from documents import DOCUMENTS, SHEETS, extract  # noqa: E402
 
@@ -24,8 +25,9 @@ DATA_EXTS = {".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".yaml", ".yml", ".to
 SKIP_DIRS = {"node_modules", "__pycache__", "venv", "dist", "build", "target"}
 
 # USD per 1M input tokens, December 2026. Prices change: pass --price for a real budget.
-# "claude" is priced like opus. haiku costs more for prompts over 100,000 tokens.
+# "claude" is priced like opus.
 DEFAULT_PRICE = {"claude": 4.00, "opus": 4.00, "sonnet": 2.00, "haiku": 0.10, "fable": 8.00, "gpt": 2.50}
+LONG_PROMPT = {"haiku": (100_000, 0.50)}  # over this many tokens, the whole prompt costs this much
 # tiktoken is OpenAI's tokenizer and undercounts Claude by roughly 15-20%.
 CLAUDE_FACTOR = 1.2
 
@@ -150,6 +152,7 @@ def main():
         total = {k: sum(m[k] for m, _ in rows) for k in ("tokens", "chars", "words", "lines")}
         print(fmt % (total["tokens"], total["chars"], total["words"], total["lines"],
                      cost(total["tokens"]), "TOTAL (%d files)" % len(rows)))
+        tokens = total["tokens"]
         if skipped:
             print("skipped: %d binary or unreadable files" % skipped)
     else:
@@ -157,6 +160,7 @@ def main():
             m = measure(args.path, args.model, True if args.code else None)
         except (ValueError, OSError) as exc:
             sys.exit("count_tokens: %s: %s" % (args.path, exc))
+        tokens = m["tokens"]
         print("characters: %d" % m["chars"])
         print("words:      %d" % m["words"])
         print("lines:      %d" % m["lines"])
@@ -164,6 +168,10 @@ def main():
         print("cost:       %s" % cost(m["tokens"]))
     print("price:      $%.2f per 1M tokens%s"
           % (price, "" if args.price is not None else " (default for %s, change it with --model or --price)" % args.model))
+    most, higher = LONG_PROMPT.get(args.model, (tokens, 0))
+    if args.price is None and tokens > most:
+        print("CAREFUL:    a prompt over %s tokens costs $%.2f per 1M, so all of this in one prompt is $%.6f" % (
+            format(most, ","), higher, tokens / 1e6 * higher))
     print("method:     %s" % method_note(args.model))
 
 

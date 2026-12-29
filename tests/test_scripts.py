@@ -3,6 +3,7 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ sys.path.insert(0, SCRIPTS)
 sys.dont_write_bytecode = True
 import compress as c  # noqa: E402
 import count_tokens as ct  # noqa: E402
+import logs  # noqa: E402
 import skim as sk  # noqa: E402
 import tidy  # noqa: E402
 
@@ -216,6 +218,15 @@ class Log(unittest.TestCase):
         cause = ["the disk is full", "closing a", "closing b", "closing c", "FATAL: stopping"]
         self.assertIn("the disk is full", c.compress("\n".join(many + steps + cause + steps), 3, ".log")[0])
 
+    def test_marks_of_failed_tests_survive(self):
+        steps = ["ok step %d done" % n for n in range(60)]
+        for mark in ("\u2715 adds number %d", "    \u2717 case %d", " \u00d7 case %d", "not ok %d - case"):
+            failed = [mark % n for n in range(1, 8)]
+            for level in (2, 3):
+                out = c.compress("\n".join(steps + failed + steps), level, ".log")[0]
+                for line in failed:
+                    self.assertIn(line, out)
+
     def test_similar_lines_are_counted(self):
         self.assertIn("/item/15 ", c.compress(self.LOG, 1, ".log")[0])
         out = c.compress(self.LOG, 2, ".log")[0]
@@ -365,7 +376,7 @@ class Skim(unittest.TestCase):
 
     def test_folder_map(self):
         out = run("skim.py", SKILL).stdout
-        self.assertIn("13 files", out)
+        self.assertIn("20 files", out)
         self.assertIn("count_tokens.py | ", out)
         self.assertIn("get_encoder", out)
 
@@ -709,15 +720,15 @@ class Hook(unittest.TestCase):
         self.assertIn("table.py", start("startup"))
 
     def test_outline_work_is_skipped_when_it_cannot_help(self):
-        code = ("import sys, json; sys.path.insert(0, %r); import hook\n"
+        code = ("import sys, json; sys.path.insert(0, %r); import count_tokens, skim, hook_files as hook\n"
                 "def no(*a): raise SystemExit('worked for nothing')\n"
-                "assert hook.counter.get_encoder() is None\n" % SCRIPTS)
+                % SCRIPTS)
         small = os.path.join(self.home, "small.py")
         with open(small, "w") as fh:
             fh.write("x = 1\n" * 800)
-        check = code + "hook.skim.load = no\nassert hook.outline_for({}, %r, '') is None" % small
+        check = code + "skim.load = no\nassert hook.outline_for({}, %r, '') is None" % small
         self.assertEqual(subprocess.run([sys.executable, "-c", check], env=self.env, capture_output=True, text=True).stderr, "")
-        again = code + "assert hook.outline_for({}, %r, '')\nhook.skim.outline = no\nassert hook.outline_for({}, %r, '') is None" % (self.big, self.big)
+        again = code + "assert hook.outline_for({}, %r, '')\nassert count_tokens.get_encoder() is None\nskim.outline = no\nassert hook.outline_for({}, %r, '') is None" % (self.big, self.big)
         self.assertEqual(subprocess.run([sys.executable, "-c", again], env=self.env, capture_output=True, text=True).stderr, "")
 
     def test_readme_names_the_current_version(self):
@@ -864,6 +875,23 @@ class Hook(unittest.TestCase):
         self.assertEqual(len(groups), 1)
         self.assertNotIn("/x/", groups[0]["hooks"][0]["command"])
 
+    def test_the_installed_command_runs_without_a_shell(self):
+        run("hook.py", "--install", env=self.env)
+        with open(os.path.join(self.home, ".claude", "settings.json")) as fh:
+            handler = json.load(fh)["hooks"]["PreToolUse"][0]["hooks"][0]
+        res = subprocess.run([handler["command"]] + handler["args"], input=json.dumps(self.read()), env=self.env, capture_output=True, text=True)
+        self.assertIn("here is its outline instead", res.stdout, res.stderr)
+
+    def test_compiled_scripts_are_kept_out_of_the_skill_folder(self):
+        folder = os.path.join(self.home, "skill")
+        shutil.copytree(SCRIPTS, folder, ignore=shutil.ignore_patterns("__pycache__"))
+        res = subprocess.run([sys.executable, os.path.join(folder, "hook.py")], input=json.dumps(self.read()), env=self.env, capture_output=True, text=True)
+        self.assertIn("here is its outline instead", res.stdout, res.stderr)
+        self.assertFalse(os.path.exists(os.path.join(folder, "__pycache__")))
+        self.assertTrue(os.path.isdir(os.path.join(self.home, ".cache", "llm-token-optimizer", "compiled")))
+        if os.name != "nt":
+            self.assertEqual(os.stat(os.path.join(self.home, ".cache", "llm-token-optimizer")).st_mode & 0o777, 0o700)
+
     def test_install_follows_the_config_folder(self):
         folder = os.path.join(self.home, "elsewhere")
         run("hook.py", "--install", env=dict(self.env, CLAUDE_CONFIG_DIR=folder))
@@ -939,6 +967,39 @@ class HookMore(unittest.TestCase):
         for event, loaded in ((self.bash("ls", "a"), "False"), (self.read(offset=5), "False"), (self.read(), "True")):
             res = subprocess.run([sys.executable, "-c", code % (event, os.path.join(SCRIPTS, "hook.py"))], env=self.env, capture_output=True, text=True)
             self.assertEqual(res.stdout.strip().split("\n")[-1], loaded, res.stderr)
+
+    def test_deny_rules_with_a_drive_letter(self):
+        drive, rest = os.path.splitdrive(os.path.realpath(self.big))
+        if not drive:
+            self.skipTest("only Windows has drive letters")
+        os.makedirs(os.path.join(self.home, ".claude"))
+        drive = "//" + drive[0].lower()
+        for rule, shown in ((drive + rest.replace("\\", "/"), False), (drive + "/**", False), (drive + "/**/big.py", False), (drive + "/other/**", True)):
+            with open(os.path.join(self.home, ".claude", "settings.json"), "w") as fh:
+                json.dump({"permissions": {"deny": ["Read(%s)" % rule]}}, fh)
+            self.assertEqual(bool(self.send(self.read(session=rule))), shown, rule)
+
+    def test_wrong_setting_does_not_stop_the_hook(self):
+        self.assertTrue(self.send(self.read(), LLM_TOKEN_OPTIMIZER_SECONDS="abc"))
+
+    def test_more_ways_to_start_a_build(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import hook_logs as hook\n"
+                "for line in sys.stdin.read().splitlines(): print(bool(hook.NOISY.search(line)))")
+        yes = ["npm t", "npm --prefix app test", "yarn workspace web test", "pnpm -r build", "pnpm --filter web build", "pnpm exec tsc",
+               "python.exe -m pytest", ".venv/Scripts/pytest.exe -q", ".venv/bin/pytest", "node_modules/.bin/jest", "./mvnw test", "cargo bench",
+               "npm run build", "cd app && npm test", "CI=1 npm test"]
+        no = ["npm view react", "npm --prefix app ls", "echo npm test", "ls node_modules/.bin/", "git status", "python app.py", "npm " + "--a b " * 5000]
+        res = subprocess.run([sys.executable, "-c", code, SCRIPTS], input="\n".join(yes + no), env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.stdout.split(), ["True"] * len(yes) + ["False"] * len(no), res.stderr)
+
+    def test_old_file_removed_by_another_session(self):
+        code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import hook_files as hook\n"
+                "folder = hook.private_dir(os.path.join(hook.CACHE, 'output')); old = os.path.join(folder, 'a.log')\n"
+                "open(old, 'w').close(); os.utime(old, (1, 1)); real = os.unlink\n"
+                "def gone(path): real(path); raise FileNotFoundError(path)\n"
+                "os.unlink = gone; hook.clean_up(); print(os.path.exists(old))")
+        res = subprocess.run([sys.executable, "-c", code, SCRIPTS], env=self.env, capture_output=True, text=True)
+        self.assertEqual(res.stdout.strip(), "False", res.stderr)
 
     def test_hidden_failure_is_left_alone(self):
         self.assertIsNone(self.send(self.bash("make | tail -900", Hook.LOG, hiddenRunFailure=True)))
@@ -1609,7 +1670,7 @@ class LongLogs(unittest.TestCase):
 
     def test_ordinary_lines_are_still_cut(self):
         for line in ("Coverage 91% of lines", "copied 14 files", "note that caching is on", "compiled over 40 modules", "using port 8080", "applied 3 migrations"):
-            self.assertIsNone(c.TROUBLE.search(line), line)
+            self.assertIsNone(logs.TROUBLE.search(line), line)
 
 
 class Tidy(unittest.TestCase):
@@ -1725,10 +1786,37 @@ class Plugin(unittest.TestCase):
         res = subprocess.run([sys.executable, script, "--check"], capture_output=True, encoding="utf-8")
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_the_command_works_in_every_shell(self):
+        root = os.path.dirname(HERE)
+        with open(os.path.join(root, "hooks", "hooks.json")) as fh:
+            commands = {h["command"] for groups in json.load(fh)["hooks"].values() for g in groups for h in g["hooks"]}
+        self.assertEqual(len(commands), 1)
+        command = commands.pop()
+        event = json.dumps(Hook.bash(None, "npm test", "compiling module 1 ok\n" * 900))
+        shells = [["sh", "-c", command]]
+        if os.name == "nt":  # Claude Code writes the placeholder in this way for PowerShell
+            shells = [["powershell", "-NoProfile", "-NonInteractive", "-Command", command.replace("${CLAUDE_PLUGIN_ROOT}", "${env:CLAUDE_PLUGIN_ROOT}")]]
+            git = os.path.join(os.environ.get("ProgramFiles", ""), "Git", "bin", "bash.exe")
+            shells += [[git, "-c", command]] if os.path.exists(git) else []
+        with tempfile.TemporaryDirectory() as home:
+            for shell in shells:
+                res = subprocess.run(shell, input=event, capture_output=True, text=True, env=dict(
+                    os.environ, CLAUDE_PLUGIN_ROOT=root, HOME=home, USERPROFILE=home))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("901 lines shortened", json.loads(res.stdout)["hookSpecificOutput"]["updatedToolOutput"]["stdout"], shell[0])
+
+    def test_release_notes(self):
+        root = os.path.dirname(HERE)
+        with open(os.path.join(root, ".claude-plugin", "plugin.json")) as fh:
+            version = json.load(fh)["version"]
+        for tag, code in (("v" + version, 0), ("v0.0.1", 1)):
+            res = subprocess.run([sys.executable, os.path.join(root, "tools", "notes.py"), tag], capture_output=True, encoding="utf-8")
+            self.assertEqual(res.returncode, code, res.stderr)
+
     def test_both_ways_to_install_watch_the_same_tools(self):
         with open(os.path.join(os.path.dirname(HERE), "hooks", "hooks.json")) as fh:
             matcher = json.load(fh)["hooks"]["PostToolUse"][0]["matcher"]
-        with open(os.path.join(SCRIPTS, "hook.py"), encoding="utf-8") as fh:
+        with open(os.path.join(SCRIPTS, "hook_install.py"), encoding="utf-8") as fh:
             self.assertIn('("PostToolUse", "%s")' % matcher, fh.read())
 
 
@@ -1780,6 +1868,12 @@ class Count(unittest.TestCase):
             self.assertEqual(run(script, "--help").returncode, 0)
         for script in ("count_tokens.py", "skim.py", "compress.py", "audit.py"):
             self.assertNotEqual(run(script, "/no/such/file").returncode, 0)
+
+    def test_long_prompts_on_haiku_cost_more(self):
+        text = "word " * 100000
+        self.assertIn("CAREFUL", run("count_tokens.py", "-", "--model", "haiku", stdin=text).stdout)
+        for args in (["--model", "sonnet"], ["--model", "haiku", "--price", "1"]):
+            self.assertNotIn("CAREFUL", run("count_tokens.py", "-", *args, stdin=text).stdout)
 
     def test_skill_file(self):
         with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as fh:

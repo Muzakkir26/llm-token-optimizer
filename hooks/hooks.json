@@ -1,4 +1,5 @@
 {
+  "description": "Each command runs in sh, Git Bash and PowerShell. The first two lines hide the sh part from PowerShell and end before the last line in sh. On Windows, python3 is often only a link to the Microsoft Store, so python comes first there.",
   "hooks": {
     "SessionStart": [
       {
@@ -6,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\" || python \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\"",
+            "command": "echo --% >/dev/null;: ' | out-null\n<#'\ncase \"$OSTYPE\" in\nmsys*|cygwin*) python -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\" || python3 -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\";;\n*) python3 -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\" || python -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\";;\nesac\nexit\n#>\npython -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\"",
             "timeout": 15
           }
         ]
@@ -18,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\" || python \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\"",
+            "command": "echo --% >/dev/null;: ' | out-null\n<#'\ncase \"$OSTYPE\" in\nmsys*|cygwin*) python -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\" || python3 -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\";;\n*) python3 -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\" || python -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\";;\nesac\nexit\n#>\npython -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\"",
             "timeout": 15
           }
         ]
@@ -30,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\" || python \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\"",
+            "command": "echo --% >/dev/null;: ' | out-null\n<#'\ncase \"$OSTYPE\" in\nmsys*|cygwin*) python -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\" || python3 -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\";;\n*) python3 -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\" || python -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\";;\nesac\nexit\n#>\npython -I -S \"${CLAUDE_PLUGIN_ROOT}/llm-token-optimizer/scripts/hook.py\"",
             "timeout": 15
           }
         ]

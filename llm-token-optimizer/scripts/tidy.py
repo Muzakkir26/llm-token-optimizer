@@ -14,7 +14,8 @@ import os
 import re
 import sys
 
-sys.dont_write_bytecode = True
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 MIN_ROWS = 5
 MARK = "\ue000"  # goes around numbers such as 19.90, which Python would write as 19.9
 

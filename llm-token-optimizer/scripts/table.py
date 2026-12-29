@@ -22,7 +22,8 @@ import re
 import sys
 from decimal import Decimal, InvalidOperation
 
-sys.dont_write_bytecode = True
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 from documents import HIDDEN, MERGED, SHEETS, DocumentError, extract  # noqa: E402
 from count_tokens import read_text  # noqa: E402

@@ -6,7 +6,7 @@
 Claude Code with fewer tokens, aiming to keep answers just as good. It searches documents instead of loading them, outlines long files, and shortens
 build logs, search results and JSON before they fill the conversation. Everything runs on your machine, with Python 3.9 or later.
 
-Current version: **1.8.1** ([changes](CHANGELOG.md))
+Current version: **1.9.0** ([changes](CHANGELOG.md))
 
 ```
 /plugin install llm-token-optimizer --marketplace Muzakkir26/llm-token-optimizer
@@ -23,8 +23,8 @@ Cost per task against the same task without the skill, with 95% intervals:
 | Four questions about long PDF, Word and Excel files | -39% (-41% to -37%) | -48% (-53% to -44%) | an early version, 1.7 |
 | One chat with ten questions about documents and code | -44% | -30% | an early version |
 
-It helps most with documents and long chats, and little with short tasks: a few cost more than without it. Version 1.8.1 fixes errors and
-has not been measured. [All results, including the losses](#all-results), the [method and the raw data](benchmarks/README.md) are public.
+It helps most with documents and long chats, and little with short tasks: a few cost more than without it. Versions 1.8.1 and
+1.9.0 fix errors and speed and have not been measured. [All results, including the losses](#all-results), the [method and the raw data](benchmarks/README.md) are public.
 
 ## What it looks like
 
@@ -59,7 +59,7 @@ python3 ~/.claude/skills/llm-token-optimizer/scripts/hook.py --install
 ```
 
 This adds three hooks to `~/.claude/settings.json` after making a backup. Use `--project` for the current project only, and `--uninstall` to
-remove them. Start a new session afterwards. **When you update, run `--install` again**, because the list of watched tools can change.
+remove them. It works with and without Git Bash on Windows. Start a new session afterwards. **When you update, run `--install` again**, because the list of watched tools can change.
 
 Remove other token-saving skills first, so that two do not run at once.
 
@@ -78,7 +78,7 @@ Remove other token-saving skills first, so that two do not run at once.
 It works with the Bash and PowerShell tools, Grep, Glob and connected apps. Cutting long search lines works in Bash only.
 A cause that uses none of the usual words can be cut from a log, so the note always says what was done and where the full output is.
 
-Commands that exit with an error or are stopped are not shortened. If the hook itself fails, the call goes ahead as
+Commands that exit with an error or are stopped are not shortened: Claude Code does not let a hook replace that output. If the hook itself fails, the call goes ahead as
 normal. Files outside the project, and files covered by a deny or ask rule for Read, are left to Claude
 Code's own permission check. Files the hook saves are kept in `~/.cache/llm-token-optimizer` and removed
 after a week.
@@ -96,7 +96,7 @@ Environment settings: `LLM_TOKEN_OPTIMIZER_OFF=1` turns it off. `LLM_TOKEN_OPTIM
 | `tidy.py` | Turns JSON records into a table with the same data |
 | `count_tokens.py` | Estimates tokens and cost for a file or folder |
 | `audit.py` | Shows where the tokens went in a Claude Code session and what was avoidable |
-| `hook.py` | The automatic mode |
+| `hook.py` | The automatic mode. Its parts are in the files that start with `hook_` |
 | `documents.py`, `formats.py` | Get the text out of documents, for the scripts above |
 
 On Windows, use `python` instead of `python3`.

@@ -22,7 +22,8 @@ import subprocess
 import sys
 import warnings
 
-sys.dont_write_bytecode = True
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 from documents import DOCUMENTS, HIDDEN, MERGED, OLD, SHEETS, DocumentError  # noqa: E402
 from count_tokens import read_text, walk  # noqa: E402
@@ -819,7 +820,10 @@ def find(target, pattern, limit):
         print("no match for %r. Run without --find to see the outline." % pattern)
 
 
-SECONDS = int(os.environ.get("LLM_TOKEN_OPTIMIZER_SECONDS") or 45)  # for a search with a pattern that may never end
+try:
+    SECONDS = int(os.environ.get("LLM_TOKEN_OPTIMIZER_SECONDS") or 45)  # for a search with a pattern that may never end
+except ValueError:
+    SECONDS = 45
 
 
 def may_hang(pattern):
